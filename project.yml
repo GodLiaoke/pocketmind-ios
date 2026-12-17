@@ -7,8 +7,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "2.0.0"
-    CURRENT_PROJECT_VERSION: "3"
+    MARKETING_VERSION: "2.1.0"
+    CURRENT_PROJECT_VERSION: "4"
     CODE_SIGN_STYLE: Manual
     DEVELOPMENT_TEAM: ""
 packages:
@@ -27,6 +27,12 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: 口袋AI
+        CFBundleIconName: AppIcon
+        NSLocalNetworkUsageDescription: 口袋AI 需要访问局域网，以便其他设备调用本机开放的本地模型 API 端口。
+        NSBonjourServices:
+          - _http._tcp
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}

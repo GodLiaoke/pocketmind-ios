@@ -71,6 +71,10 @@ jobs:
           codesign --force --sign - --timestamp=none build/Payload/PocketMind.app
           codesign --verify --deep --strict --verbose=2 build/Payload/PocketMind.app
           plutil -p build/Payload/PocketMind.app/Info.plist
+          echo "Verify app icon"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' build/Payload/PocketMind.app/Info.plist
+          test -s build/Payload/PocketMind.app/Assets.car
+          ls -lh build/Payload/PocketMind.app/Assets.car
           find build/Payload -maxdepth 3 -print
           ditto -c -k --sequesterRsrc --keepParent build/Payload build/PocketMind-unsigned.ipa
           ls -lh build/PocketMind-unsigned.ipa

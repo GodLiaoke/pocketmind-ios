@@ -2,6 +2,12 @@ import SwiftUI
 
 struct ModelLibraryView: View {
     @ObservedObject var viewModel: ChatViewModel
+    @ObservedObject var modelManager: ModelManager
+
+    init(viewModel: ChatViewModel) {
+        self.viewModel = viewModel
+        self.modelManager = viewModel.modelManager
+    }
     @State private var selectedCategory: ModelOption.Category = .recommended
     @State private var searchText = ""
     @State private var showingImporter = false
@@ -66,7 +72,7 @@ struct ModelLibraryView: View {
                 Text("本地模型库")
                     .font(.headline)
                     .foregroundStyle(TW.zinc900)
-                Text("已下载 \(ByteCountFormatter.string(fromByteCount: viewModel.modelManager.totalDownloadedBytes, countStyle: .file)) · 当前：\(viewModel.modelManager.activeModelDisplayName)")
+                Text("已下载 \(ByteCountFormatter.string(fromByteCount: modelManager.totalDownloadedBytes, countStyle: .file)) · 当前：\(modelManager.activeModelDisplayName)")
                     .font(.caption)
                     .foregroundStyle(TW.zinc500)
             }
@@ -86,7 +92,7 @@ struct ModelLibraryView: View {
     }
 
     private func modelCard(_ option: ModelOption) -> some View {
-        let manager = viewModel.modelManager
+        let manager = modelManager
         let state = manager.state(for: option)
         let downloaded = manager.isDownloaded(option)
         let selected = manager.selectedModelID == option.id && manager.importedModelName == nil
@@ -133,6 +139,8 @@ struct ModelLibraryView: View {
             HStack {
                 Label(option.approximateSize, systemImage: "arrow.down.circle")
                 Spacer()
+                Label(option.sourceName, systemImage: "network")
+                Spacer()
                 Label(option.memoryNote, systemImage: "memorychip")
                 if option.vision {
                     Spacer()
@@ -146,17 +154,21 @@ struct ModelLibraryView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ProgressView(value: state.progress)
                         .tint(TW.sky500)
+                        .animation(.linear(duration: 0.15), value: state.progress)
                     HStack {
                         Text("\(Int(state.progress * 100))% · \(ByteCountFormatter.string(fromByteCount: state.downloadedBytes, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: state.totalBytes, countStyle: .file))")
                         Spacer()
                         if state.speedBytesPerSecond > 0 {
                             Text("\(ByteCountFormatter.string(fromByteCount: Int64(state.speedBytesPerSecond), countStyle: .file))/s")
                         }
+                        if let eta = state.etaSeconds {
+                            Text("剩余约 \(eta < 60 ? "\(Int(eta))秒" : "\(Int(eta / 60))分钟")")
+                        }
                     }
                     .font(.caption)
                     .foregroundStyle(TW.zinc500)
                     if !state.currentFileName.isEmpty {
-                        Text(state.currentFileName)
+                        Text((state.sourceName.isEmpty ? "" : state.sourceName + " · ") + state.currentFileName)
                             .font(.caption2)
                             .foregroundStyle(TW.zinc400)
                             .lineLimit(1)
@@ -247,7 +259,7 @@ struct ModelLibraryView: View {
             Text("可导入自己下载的文本 GGUF。视觉模型需要匹配的 mmproj，建议直接使用上方多模态模型一键下载。")
                 .font(.subheadline)
                 .foregroundStyle(TW.zinc500)
-            if let imported = viewModel.modelManager.importedModelName {
+            if let imported = modelManager.importedModelName {
                 Text("当前导入：\(imported)")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(TW.emerald500)

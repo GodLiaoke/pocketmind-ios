@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import LlamaKit
 import UIKit
@@ -37,6 +38,13 @@ final class ChatViewModel: ObservableObject {
     }
 
     let modelManager = ModelManager()
+    let localAPIServer = LocalAPIServer()
+    @Published var keepModelResident: Bool {
+        didSet { UserDefaults.standard.set(keepModelResident, forKey: "keepModelResident") }
+    }
+    @Published private(set) var modelStatusText = "模型未加载"
+    @Published private(set) var isModelResident = false
+    private var cancellables = Set<AnyCancellable>()
     private var engine: LlamaEngine?
     private var engineKey: String?
     private var generationTask: Task<Void, Never>?
@@ -60,11 +68,24 @@ final class ChatViewModel: ObservableObject {
         temperature = savedTemperature == 0 ? 0.7 : savedTemperature
         let savedMaxTokens = UserDefaults.standard.double(forKey: "maxTokens")
         maxTokens = savedMaxTokens == 0 ? 1024 : savedMaxTokens
+        keepModelResident = UserDefaults.standard.object(forKey: "keepModelResident") as? Bool ?? true
         if let raw = UserDefaults.standard.string(forKey: "selectedRemoteProfileID") {
             selectedRemoteProfileID = UUID(uuidString: raw)
         }
+        modelManager.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        localAPIServer.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        localAPIServer.modelNameProvider = { [weak self] in self?.modelManager.activeModelDisplayName ?? "local" }
+        localAPIServer.handler = { [weak self] request, onChunk in
+            guard let self else { throw LocalAPIError.noModel }
+            return try await self.generateForLocalAPI(request, onChunk: onChunk)
+        }
         loadProfiles()
         loadSessions()
+        if keepModelResident { preloadActiveModel() }
     }
 
     var currentSession: ChatSession? {
@@ -114,6 +135,7 @@ final class ChatViewModel: ObservableObject {
             modelManager.selectedModelID = modelID
             modelManager.useBuiltInModel()
             unloadEngine()
+            if keepModelResident { preloadActiveModel() }
         }
         input = ""
         pendingAttachment = nil
@@ -235,7 +257,7 @@ final class ChatViewModel: ObservableObject {
             return
         }
         if mode == .local, pendingAttachment?.kind == .image, !modelManager.activeSupportsVision {
-            errorMessage = "当前本地模型不支持图片。请到「模型」页下载 Qwen2.5-VL 3B 或 Gemma 3 Vision，或切换到支持视觉的远程模型。"
+            errorMessage = "当前本地模型不支持图片。请到「模型」页下载 Qwen3-VL 2B、Qwen2.5-VL 3B 或 MiniCPM-V 4，或切换到支持视觉的远程模型。"
             return
         }
         if mode == .remote, selectedRemoteProfile == nil {
@@ -432,6 +454,7 @@ final class ChatViewModel: ObservableObject {
             do {
                 try await modelManager.download(option)
                 unloadEngine()
+                preloadActiveModel()
             } catch is CancellationError {
                 // Pause/cancel is reflected in download state.
             } catch {
@@ -447,27 +470,109 @@ final class ChatViewModel: ObservableObject {
             updateSession(id) { $0.localModelID = option.id }
         }
         unloadEngine()
+        if modelManager.isDownloaded(option) { preloadActiveModel() }
     }
 
     func importModel(from url: URL) {
         do {
             try modelManager.importModel(from: url)
             unloadEngine()
+            preloadActiveModel()
         } catch {
             errorMessage = "模型导入失败：\(error.localizedDescription)"
         }
     }
 
+    func preloadActiveModel() {
+        guard let modelURL = modelManager.activeModelURL else {
+            modelStatusText = "模型未下载"
+            isModelResident = false
+            return
+        }
+        let mmprojURL = modelManager.activeMMProjURL
+        Task {
+            do {
+                _ = try await prepareEngine(modelURL: modelURL, mmprojURL: mmprojURL)
+            } catch {
+                modelStatusText = "预加载失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    func unloadResidentModel() {
+        unloadEngine()
+        modelStatusText = "模型已卸载"
+    }
+
+    func startLocalAPIServer() {
+        preloadActiveModel()
+        localAPIServer.start()
+    }
+
+    private func generateForLocalAPI(
+        _ request: LocalAPIChatRequest,
+        onChunk: @escaping @Sendable (String) -> Void
+    ) async throws -> String {
+        guard !isGenerating else { throw LocalAPIError.busy }
+        guard let modelURL = modelManager.activeModelURL else { throw LocalAPIError.noModel }
+        isGenerating = true
+        defer { isGenerating = false }
+        let engine = try await prepareEngine(modelURL: modelURL, mmprojURL: modelManager.activeMMProjURL)
+        var imagePaths: [String] = []
+        var temporaryImages: [URL] = []
+        defer { temporaryImages.forEach { try? FileManager.default.removeItem(at: $0) } }
+        for message in request.messages {
+            if let data = message.imageData {
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent("api-\(UUID().uuidString).jpg")
+                try data.write(to: url, options: [.atomic])
+                temporaryImages.append(url)
+                imagePaths = [url.path]
+            }
+        }
+        if !imagePaths.isEmpty && !modelManager.activeSupportsVision {
+            throw LocalAPIError.badRequest("当前本地模型不支持图片，请在口袋AI中切换到多模态模型。")
+        }
+        let messages = request.messages.map { LlamaChatMessage(role: $0.role, content: $0.content) }
+        return try await engine.generate(
+            messages: messages,
+            imagePaths: imagePaths,
+            options: LlamaGenerationOptions(
+                maxTokens: max(1, min(request.maxTokens, 4096)),
+                temperature: Float(max(0, min(request.temperature, 2))),
+                topP: 0.9, topK: 40
+            ),
+            onChunk: onChunk
+        )
+    }
+
     private func prepareEngine(modelURL: URL, mmprojURL: URL?) async throws -> LlamaEngine {
         let key = modelURL.path + "|" + (mmprojURL?.path ?? "")
-        if let engine, engineKey == key { return engine }
+        if let engine, engineKey == key, engine.isLoaded {
+            isModelResident = true
+            modelStatusText = "模型常驻中 · \(modelManager.activeModelDisplayName)"
+            return engine
+        }
         engine?.unload()
         isLoadingModel = true
-        let newEngine = LlamaEngine(modelURL: modelURL, mmprojURL: mmprojURL, contextLength: 4096)
-        try await newEngine.load()
+        modelStatusText = "正在加载并预热 \(modelManager.activeModelDisplayName)…"
+        let started = Date()
+        let fileSize = modelManager.fileSize(at: modelURL)
+        // 小模型给更大上下文；大模型保守一些，避免 KV Cache 挤爆内存。
+        let contextLength: Int32 = mmprojURL != nil ? 4096 : (fileSize <= 1_200_000_000 ? 8192 : (fileSize <= 2_800_000_000 ? 6144 : 4096))
+        let newEngine = LlamaEngine(modelURL: modelURL, mmprojURL: mmprojURL, contextLength: contextLength)
+        do {
+            try await newEngine.load()
+        } catch {
+            isLoadingModel = false
+            isModelResident = false
+            modelStatusText = "模型加载失败"
+            throw error
+        }
         engine = newEngine
         engineKey = key
         isLoadingModel = false
+        isModelResident = true
+        modelStatusText = "模型常驻中 · \(modelManager.activeModelDisplayName) · 上下文 \(contextLength) · 加载 \(String(format: "%.1f", Date().timeIntervalSince(started))) 秒"
         return newEngine
     }
 
@@ -475,6 +580,7 @@ final class ChatViewModel: ObservableObject {
         engine?.unload()
         engine = nil
         engineKey = nil
+        isModelResident = false
     }
 
     // MARK: - Persistence

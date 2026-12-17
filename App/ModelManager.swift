@@ -2,9 +2,12 @@ import Foundation
 
 struct ModelFile: Identifiable, Hashable {
     let fileName: String
-    let downloadURL: URL
+    let downloadURLs: [URL]
+    let sourceNames: [String]
     let sizeBytes: Int64
     var id: String { fileName }
+    var downloadURL: URL { downloadURLs[0] }
+    var primarySourceName: String { sourceNames.first ?? "国内镜像" }
 }
 
 struct ModelOption: Identifiable, Hashable {
@@ -13,6 +16,7 @@ struct ModelOption: Identifiable, Hashable {
         case vision = "多模态"
         case text = "文本"
         case reasoning = "推理"
+        case code = "代码"
     }
 
     let id: String
@@ -28,78 +32,107 @@ struct ModelOption: Identifiable, Hashable {
     var approximateSize: String { ByteCountFormatter.string(fromByteCount: totalSizeBytes, countStyle: .file) }
     var modelFile: ModelFile { files[0] }
     var mmprojFile: ModelFile? { files.count > 1 ? files[1] : nil }
+    var sourceName: String { modelFile.primarySourceName }
 
-    private static func hf(_ repo: String, _ file: String, _ size: Int64, localName: String? = nil) -> ModelFile {
+    /// 魔搭 ModelScope（阿里云，中国大陆源）优先，HF Mirror 兜底。
+    private static func ms(_ repo: String, _ file: String, _ size: Int64, localName: String? = nil) -> ModelFile {
         ModelFile(
             fileName: localName ?? file,
-            downloadURL: URL(string: "https://huggingface.co/\(repo)/resolve/main/\(file)")!,
+            downloadURLs: [
+                URL(string: "https://modelscope.cn/models/\(repo)/resolve/master/\(file)")!,
+                URL(string: "https://hf-mirror.com/\(repo)/resolve/main/\(file)")!
+            ],
+            sourceNames: ["魔搭 ModelScope", "HF Mirror"],
+            sizeBytes: size
+        )
+    }
+
+    /// HF Mirror（中国大陆镜像）优先，Hugging Face 官方兜底。
+    private static func mirror(_ repo: String, _ file: String, _ size: Int64, localName: String? = nil) -> ModelFile {
+        ModelFile(
+            fileName: localName ?? file,
+            downloadURLs: [
+                URL(string: "https://hf-mirror.com/\(repo)/resolve/main/\(file)")!,
+                URL(string: "https://huggingface.co/\(repo)/resolve/main/\(file)")!
+            ],
+            sourceNames: ["HF Mirror", "Hugging Face"],
             sizeBytes: size
         )
     }
 
     static let all: [ModelOption] = [
-        ModelOption(
-            id: "qwen25-vl-3b-q4", name: "Qwen2.5-VL 3B",
-            detail: "多模态首选 · 可分析图片、截图、文档照片，中文理解强",
-            category: .vision,
-            files: [
-                hf("ggml-org/Qwen2.5-VL-3B-Instruct-GGUF", "Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf", 1_929_901_056),
-                hf("ggml-org/Qwen2.5-VL-3B-Instruct-GGUF", "mmproj-Qwen2.5-VL-3B-Instruct-Q8_0.gguf", 844_757_728)
-            ],
-            vision: true, memoryNote: "8GB 可运行", tags: ["图片分析", "中文", "推荐"]
-        ),
-        ModelOption(
-            id: "gemma3-4b-vision-q4", name: "Gemma 3 4B Vision",
-            detail: "多模态 · 图片理解与多语言对话，质量均衡",
-            category: .vision,
-            files: [
-                hf("ggml-org/gemma-3-4b-it-GGUF", "gemma-3-4b-it-Q4_K_M.gguf", 2_489_757_856),
-                hf("ggml-org/gemma-3-4b-it-GGUF", "mmproj-model-f16.gguf", 851_251_104, localName: "mmproj-gemma-3-4b-it-f16.gguf")
-            ],
-            vision: true, memoryNote: "8GB 可运行", tags: ["图片分析", "多语言"]
-        ),
-        ModelOption(
-            id: "qwen3-4b-q4", name: "Qwen3 4B Instruct",
-            detail: "文本质量优先 · 中文、代码与日常问答",
-            category: .recommended,
-            files: [hf("unsloth/Qwen3-4B-Instruct-2507-GGUF", "Qwen3-4B-Instruct-2507-Q4_K_M.gguf", 2_497_281_120)],
-            vision: false, memoryNote: "8GB 推荐", tags: ["中文", "代码", "推荐"]
-        ),
-        ModelOption(
-            id: "qwen3-1.7b-q8", name: "Qwen3 1.7B",
-            detail: "速度优先 · 发热更低，适合快速聊天",
-            category: .text,
-            files: [hf("Qwen/Qwen3-1.7B-GGUF", "Qwen3-1.7B-Q8_0.gguf", 1_834_426_016)],
-            vision: false, memoryNote: "非常流畅", tags: ["快速", "中文"]
-        ),
-        ModelOption(
-            id: "qwen3-0.6b-q8", name: "Qwen3 0.6B",
-            detail: "超轻量 · 下载快、耗电低，适合简单问答",
-            category: .text,
-            files: [hf("Qwen/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q8_0.gguf", 639_446_688)],
-            vision: false, memoryNote: "极速", tags: ["轻量", "省电"]
-        ),
-        ModelOption(
-            id: "llama32-3b-q4", name: "Llama 3.2 3B",
-            detail: "英文与通用对话均衡，生态成熟",
-            category: .text,
-            files: [hf("bartowski/Llama-3.2-3B-Instruct-GGUF", "Llama-3.2-3B-Instruct-Q4_K_M.gguf", 2_019_377_696)],
-            vision: false, memoryNote: "8GB 可运行", tags: ["英文", "通用"]
-        ),
-        ModelOption(
-            id: "phi4-mini-q4", name: "Phi-4 Mini 3.8B",
-            detail: "逻辑、数学与代码能力突出",
-            category: .reasoning,
-            files: [hf("bartowski/microsoft_Phi-4-mini-instruct-GGUF", "microsoft_Phi-4-mini-instruct-Q4_K_M.gguf", 2_491_874_688)],
-            vision: false, memoryNote: "8GB 可运行", tags: ["逻辑", "代码"]
-        ),
-        ModelOption(
-            id: "deepseek-r1-1.5b-q4", name: "DeepSeek R1 Distill 1.5B",
-            detail: "轻量推理模型 · 会先思考再回答，速度较慢",
-            category: .reasoning,
-            files: [hf("bartowski/DeepSeek-R1-Distill-Qwen-1.5B-GGUF", "DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf", 1_117_320_800)],
-            vision: false, memoryNote: "流畅", tags: ["推理", "DeepSeek"]
-        )
+        // MARK: 多模态
+        ModelOption(id: "qwen3-vl-2b-q4", name: "Qwen3-VL 2B", detail: "多模态新首选 · 图片/截图/文档理解，体积小速度快", category: .vision,
+            files: [ms("Qwen/Qwen3-VL-2B-Instruct-GGUF", "Qwen3VL-2B-Instruct-Q4_K_M.gguf", 1_107_409_952),
+                    ms("Qwen/Qwen3-VL-2B-Instruct-GGUF", "mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf", 445_053_216)],
+            vision: true, memoryNote: "8GB 流畅", tags: ["图片分析", "中文", "推荐", "国内源"]),
+        ModelOption(id: "qwen3-vl-4b-q4", name: "Qwen3-VL 4B", detail: "多模态质量优先 · 更强的图片与中文理解", category: .vision,
+            files: [ms("Qwen/Qwen3-VL-4B-Instruct-GGUF", "Qwen3VL-4B-Instruct-Q4_K_M.gguf", 2_497_281_664),
+                    ms("Qwen/Qwen3-VL-4B-Instruct-GGUF", "mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf", 453_974_304)],
+            vision: true, memoryNote: "8GB 可运行", tags: ["图片分析", "中文", "国内源"]),
+        ModelOption(id: "qwen25-vl-3b-q4", name: "Qwen2.5-VL 3B", detail: "成熟多模态 · 分析图片、截图、文档照片", category: .vision,
+            files: [mirror("ggml-org/Qwen2.5-VL-3B-Instruct-GGUF", "Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf", 1_929_901_056),
+                    mirror("ggml-org/Qwen2.5-VL-3B-Instruct-GGUF", "mmproj-Qwen2.5-VL-3B-Instruct-Q8_0.gguf", 844_757_728)],
+            vision: true, memoryNote: "8GB 可运行", tags: ["图片分析", "中文", "国内镜像"]),
+        ModelOption(id: "minicpm-v4-q4", name: "MiniCPM-V 4", detail: "面壁多模态 · OCR 与图片问答强，中文友好", category: .vision,
+            files: [ms("openbmb/MiniCPM-V-4-gguf", "ggml-model-Q4_K_M.gguf", 2_189_861_216, localName: "MiniCPM-V-4-Q4_K_M.gguf"),
+                    ms("openbmb/MiniCPM-V-4-gguf", "mmproj-model-f16.gguf", 958_777_792, localName: "mmproj-MiniCPM-V-4-f16.gguf")],
+            vision: true, memoryNote: "8GB 可运行", tags: ["图片分析", "OCR", "国内源"]),
+        ModelOption(id: "gemma3-4b-vision-q4", name: "Gemma 3 4B Vision", detail: "多模态 · 图片理解与多语言对话", category: .vision,
+            files: [mirror("ggml-org/gemma-3-4b-it-GGUF", "gemma-3-4b-it-Q4_K_M.gguf", 2_489_757_856),
+                    mirror("ggml-org/gemma-3-4b-it-GGUF", "mmproj-model-f16.gguf", 851_251_104, localName: "mmproj-gemma-3-4b-it-f16.gguf")],
+            vision: true, memoryNote: "8GB 可运行", tags: ["图片分析", "多语言", "国内镜像"]),
+        ModelOption(id: "minicpm-v45-q4", name: "MiniCPM-V 4.5", detail: "大体积多模态 · 质量高但内存压力大，实验性", category: .vision,
+            files: [ms("openbmb/MiniCPM-V-4_5-gguf", "MiniCPM-V-4_5-Q4_K_M.gguf", 5_026_714_304),
+                    ms("openbmb/MiniCPM-V-4_5-gguf", "mmproj-model-f16.gguf", 1_095_113_184, localName: "mmproj-MiniCPM-V-4_5-f16.gguf")],
+            vision: true, memoryNote: "8GB 压力大", tags: ["图片分析", "实验", "国内源"]),
+        // MARK: 文本 / 推荐
+        ModelOption(id: "qwen3-4b-q4", name: "Qwen3 4B", detail: "文本质量优先 · 中文、代码与日常问答", category: .recommended,
+            files: [ms("Qwen/Qwen3-4B-GGUF", "Qwen3-4B-Q4_K_M.gguf", 2_497_280_256)],
+            vision: false, memoryNote: "8GB 推荐", tags: ["中文", "代码", "推荐", "国内源"]),
+        ModelOption(id: "qwen25-3b-q4", name: "Qwen2.5 3B Instruct", detail: "成熟稳定 · 中文对话与指令遵循均衡", category: .recommended,
+            files: [ms("Qwen/Qwen2.5-3B-Instruct-GGUF", "qwen2.5-3b-instruct-q4_k_m.gguf", 2_104_932_768)],
+            vision: false, memoryNote: "8GB 流畅", tags: ["中文", "稳定", "国内源"]),
+        ModelOption(id: "minicpm3-4b-q4", name: "MiniCPM3 4B", detail: "面壁小钢炮 · 中文与长文本表现好", category: .text,
+            files: [ms("openbmb/MiniCPM3-4B-GGUF", "minicpm3-4b-q4_k_m.gguf", 2_469_791_584)],
+            vision: false, memoryNote: "8GB 可运行", tags: ["中文", "国内源"]),
+        ModelOption(id: "qwen3-1.7b-q8", name: "Qwen3 1.7B", detail: "速度优先 · 发热更低，适合快速聊天", category: .text,
+            files: [ms("Qwen/Qwen3-1.7B-GGUF", "Qwen3-1.7B-Q8_0.gguf", 1_834_426_016)],
+            vision: false, memoryNote: "非常流畅", tags: ["快速", "中文", "国内源"]),
+        ModelOption(id: "qwen25-1.5b-q4", name: "Qwen2.5 1.5B Instruct", detail: "轻量快速 · 日常问答与摘要", category: .text,
+            files: [ms("Qwen/Qwen2.5-1.5B-Instruct-GGUF", "qwen2.5-1.5b-instruct-q4_k_m.gguf", 1_117_320_736)],
+            vision: false, memoryNote: "非常流畅", tags: ["快速", "中文", "国内源"]),
+        ModelOption(id: "qwen3-0.6b-q8", name: "Qwen3 0.6B", detail: "超轻量 · 下载快、耗电低，适合简单问答", category: .text,
+            files: [ms("Qwen/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q8_0.gguf", 639_446_688)],
+            vision: false, memoryNote: "极速", tags: ["轻量", "省电", "国内源"]),
+        ModelOption(id: "qwen25-0.5b-q4", name: "Qwen2.5 0.5B Instruct", detail: "最小体积 · 适合测试与极简任务", category: .text,
+            files: [ms("Qwen/Qwen2.5-0.5B-Instruct-GGUF", "qwen2.5-0.5b-instruct-q4_k_m.gguf", 491_400_032)],
+            vision: false, memoryNote: "极速", tags: ["轻量", "国内源"]),
+        ModelOption(id: "llama32-3b-q4", name: "Llama 3.2 3B", detail: "英文与通用对话均衡，生态成熟", category: .text,
+            files: [mirror("bartowski/Llama-3.2-3B-Instruct-GGUF", "Llama-3.2-3B-Instruct-Q4_K_M.gguf", 2_019_377_696)],
+            vision: false, memoryNote: "8GB 可运行", tags: ["英文", "通用", "国内镜像"]),
+        ModelOption(id: "qwen25-7b-q3", name: "Qwen2.5 7B Instruct Q3", detail: "大模型压缩版 · 质量更高，速度与内存压力更大", category: .text,
+            files: [ms("Qwen/Qwen2.5-7B-Instruct-GGUF", "qwen2.5-7b-instruct-q3_k_m.gguf", 3_808_391_072)],
+            vision: false, memoryNote: "8GB 压力较大", tags: ["中文", "大模型", "国内源"]),
+        ModelOption(id: "qwen3-8b-q4", name: "Qwen3 8B", detail: "大模型 · 质量强但 8GB 内存可能闪退，实验性", category: .text,
+            files: [ms("Qwen/Qwen3-8B-GGUF", "Qwen3-8B-Q4_K_M.gguf", 5_027_783_488)],
+            vision: false, memoryNote: "8GB 压力大", tags: ["大模型", "实验", "国内源"]),
+        ModelOption(id: "minicpm4-8b-q4", name: "MiniCPM4 8B", detail: "面壁 8B · 中文强，内存压力大，实验性", category: .text,
+            files: [ms("openbmb/MiniCPM4-8B-GGUF", "MiniCPM4-8B-Q4_K_M.gguf", 4_965_526_048)],
+            vision: false, memoryNote: "8GB 压力大", tags: ["中文", "实验", "国内源"]),
+        // MARK: 推理 / 代码
+        ModelOption(id: "deepseek-r1-1.5b-q4", name: "DeepSeek R1 Distill 1.5B", detail: "轻量推理 · 会先思考再回答，速度较慢", category: .reasoning,
+            files: [mirror("bartowski/DeepSeek-R1-Distill-Qwen-1.5B-GGUF", "DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf", 1_117_320_800)],
+            vision: false, memoryNote: "流畅", tags: ["推理", "DeepSeek", "国内镜像"]),
+        ModelOption(id: "phi4-mini-q4", name: "Phi-4 Mini 3.8B", detail: "逻辑、数学与代码能力突出", category: .reasoning,
+            files: [mirror("bartowski/microsoft_Phi-4-mini-instruct-GGUF", "microsoft_Phi-4-mini-instruct-Q4_K_M.gguf", 2_491_874_688)],
+            vision: false, memoryNote: "8GB 可运行", tags: ["逻辑", "代码", "国内镜像"]),
+        ModelOption(id: "qwen25-coder-3b-q4", name: "Qwen2.5 Coder 3B", detail: "代码专用 · 补全、解释与改 Bug", category: .code,
+            files: [ms("Qwen/Qwen2.5-Coder-3B-Instruct-GGUF", "qwen2.5-coder-3b-instruct-q4_k_m.gguf", 2_104_932_800)],
+            vision: false, memoryNote: "8GB 流畅", tags: ["代码", "国内源"]),
+        ModelOption(id: "qwen25-coder-7b-q4", name: "Qwen2.5 Coder 7B", detail: "代码质量优先 · 内存压力较大", category: .code,
+            files: [ms("Qwen/Qwen2.5-Coder-7B-Instruct-GGUF", "qwen2.5-coder-7b-instruct-q4_k_m.gguf", 4_683_073_536)],
+            vision: false, memoryNote: "8GB 压力大", tags: ["代码", "大模型", "国内源"])
     ]
 }
 
@@ -117,6 +150,11 @@ struct ModelDownloadState: Equatable {
     var totalBytes: Int64 = 0
     var currentFileName: String = ""
     var speedBytesPerSecond: Double = 0
+    var sourceName: String = ""
+    var etaSeconds: Double? {
+        guard speedBytesPerSecond > 1024, totalBytes > downloadedBytes else { return nil }
+        return Double(totalBytes - downloadedBytes) / speedBytesPerSecond
+    }
 }
 
 @MainActor
@@ -139,6 +177,9 @@ final class ModelManager: NSObject, ObservableObject {
     private var lastProgressDate = Date()
     private var lastProgressBytes: Int64 = 0
     private var resumeDataByFile: [String: Data] = [:]
+    private var currentSourceIndex = 0
+    private var lastUIUpdate = Date.distantPast
+    private var smoothedSpeed: Double = 0
     private var downloadContinuation: CheckedContinuation<Void, Error>?
 
     override init() {
@@ -243,6 +284,7 @@ final class ModelManager: NSObject, ObservableObject {
         selectedModelID = option.id
         useBuiltInModel()
         currentOption = option
+        currentSourceIndex = 0
         currentFileIndex = option.files.firstIndex(where: { !isFileDownloaded($0) }) ?? option.files.count
         completedBytesBeforeCurrentFile = option.files.prefix(currentFileIndex).reduce(0) { $0 + $1.sizeBytes }
         lastProgressDate = Date()
@@ -260,6 +302,8 @@ final class ModelManager: NSObject, ObservableObject {
 
     func pauseDownload(_ option: ModelOption) {
         guard currentOption?.id == option.id, let task = currentTask else { return }
+        var immediate = state(for: option); immediate.status = .paused; immediate.speedBytesPerSecond = 0
+        downloadStates[option.id] = immediate
         let fileName = option.files[currentFileIndex].fileName
         task.cancel(byProducingResumeData: { [weak self] data in
             Task { @MainActor in
@@ -278,6 +322,8 @@ final class ModelManager: NSObject, ObservableObject {
     }
 
     func cancelDownload(_ option: ModelOption) {
+        var immediate = state(for: option); immediate.status = .idle; immediate.speedBytesPerSecond = 0
+        downloadStates[option.id] = immediate
         if currentOption?.id == option.id {
             currentTask?.cancel()
             currentTask = nil
@@ -330,15 +376,23 @@ final class ModelManager: NSObject, ObservableObject {
         }
         let file = option.files[currentFileIndex]
         if session == nil {
-            session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
+            let config = URLSessionConfiguration.default
+            config.timeoutIntervalForRequest = 60
+            config.timeoutIntervalForResource = 6 * 60 * 60
+            config.waitsForConnectivity = true
+            session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
         }
         let task: URLSessionDownloadTask
-        if let resumeData = resumeDataByFile[file.fileName] {
+        if currentSourceIndex == 0, let resumeData = resumeDataByFile[file.fileName] {
             task = session!.downloadTask(withResumeData: resumeData)
         } else {
-            task = session!.downloadTask(with: file.downloadURL)
+            var request = URLRequest(url: file.downloadURLs[min(currentSourceIndex, file.downloadURLs.count - 1)])
+            request.timeoutInterval = 60
+            request.setValue("PocketMind/2.1 iOS", forHTTPHeaderField: "User-Agent")
+            task = session!.downloadTask(with: request)
         }
         currentTask = task
+        lastUIUpdate = .distantPast
         updateState(option, status: .downloading, downloaded: completedBytesBeforeCurrentFile, fileName: file.fileName)
         task.resume()
     }
@@ -356,7 +410,8 @@ final class ModelManager: NSObject, ObservableObject {
             downloadedBytes: downloaded,
             totalBytes: option.totalSizeBytes,
             currentFileName: fileName,
-            speedBytesPerSecond: speed
+            speedBytesPerSecond: speed,
+            sourceName: option.files.indices.contains(currentFileIndex) ? option.files[currentFileIndex].sourceNames[min(currentSourceIndex, option.files[currentFileIndex].sourceNames.count - 1)] : option.sourceName
         )
     }
 }
@@ -373,13 +428,17 @@ extension ModelManager: URLSessionDownloadDelegate {
             guard let option = self.currentOption else { return }
             let downloaded = self.completedBytesBeforeCurrentFile + totalBytesWritten
             let now = Date()
+            // 0.15 秒刷新一次：进度条跟手，又不让 SwiftUI 被高频回调拖慢。
+            guard now.timeIntervalSince(self.lastUIUpdate) >= 0.15 else { return }
+            self.lastUIUpdate = now
             let elapsed = now.timeIntervalSince(self.lastProgressDate)
-            var speed = self.state(for: option).speedBytesPerSecond
-            if elapsed >= 0.7 {
-                speed = Double(max(0, downloaded - self.lastProgressBytes)) / elapsed
+            if elapsed >= 0.15 {
+                let instant = Double(max(0, downloaded - self.lastProgressBytes)) / elapsed
+                self.smoothedSpeed = self.smoothedSpeed == 0 ? instant : self.smoothedSpeed * 0.65 + instant * 0.35
                 self.lastProgressDate = now
                 self.lastProgressBytes = downloaded
             }
+            let speed = self.smoothedSpeed
             self.updateState(
                 option,
                 status: .downloading,
@@ -395,6 +454,26 @@ extension ModelManager: URLSessionDownloadDelegate {
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
+        if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            Task { @MainActor in
+                if let option = self.currentOption,
+                   self.currentSourceIndex + 1 < option.files[self.currentFileIndex].downloadURLs.count {
+                    self.currentSourceIndex += 1
+                    self.currentTask = nil
+                    self.statusText = "当前源返回 \(http.statusCode)，正在切换备用源…"
+                    self.startCurrentFile()
+                } else if let option = self.currentOption {
+                    var state = self.state(for: option)
+                    state.status = .failed("下载源返回 HTTP \(http.statusCode)")
+                    self.downloadStates[option.id] = state
+                    self.downloadContinuation?.resume(throwing: NSError(domain: "PocketMind", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "下载源返回 HTTP \(http.statusCode)"]))
+                    self.downloadContinuation = nil
+                    self.currentTask = nil
+                    self.currentOption = nil
+                }
+            }
+            return
+        }
         let temporaryCopy = FileManager.default.temporaryDirectory
             .appendingPathComponent("pocketmind-\(UUID().uuidString).gguf")
         do {
@@ -426,6 +505,7 @@ extension ModelManager: URLSessionDownloadDelegate {
             self.resumeDataByFile[file.fileName] = nil
             self.completedBytesBeforeCurrentFile += file.sizeBytes
             self.currentFileIndex += 1
+            self.currentSourceIndex = 0
             self.currentTask = nil
             if self.currentFileIndex >= option.files.count {
                 self.updateState(option, status: .completed, downloaded: option.totalSizeBytes)
@@ -445,6 +525,16 @@ extension ModelManager: URLSessionDownloadDelegate {
         guard let error else { return }
         if (error as NSError).code == NSURLErrorCancelled { return }
         Task { @MainActor in
+            // 国内源失败自动切到下一个源重试当前文件。
+            if let option = self.currentOption,
+               self.currentSourceIndex + 1 < option.files[self.currentFileIndex].downloadURLs.count {
+                self.currentSourceIndex += 1
+                self.resumeDataByFile[option.files[self.currentFileIndex].fileName] = nil
+                self.currentTask = nil
+                self.statusText = "当前源失败，正在切换到 \(option.files[self.currentFileIndex].sourceNames[self.currentSourceIndex])…"
+                self.startCurrentFile()
+                return
+            }
             if let option = self.currentOption {
                 var state = self.state(for: option)
                 state.status = .failed(error.localizedDescription)

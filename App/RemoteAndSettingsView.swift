@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct RemoteView: View {
     @ObservedObject var viewModel: ChatViewModel
@@ -172,10 +173,59 @@ private struct RemoteProfileEditor: View {
 
 struct SettingsView: View {
     @ObservedObject var viewModel: ChatViewModel
+    @ObservedObject var localAPIServer: LocalAPIServer
+
+    init(viewModel: ChatViewModel) {
+        self.viewModel = viewModel
+        self.localAPIServer = viewModel.localAPIServer
+    }
 
     var body: some View {
         NavigationStack {
             Form {
+                Section("本地模型常驻") {
+                    Toggle("启动后预加载并常驻", isOn: $viewModel.keepModelResident)
+                    LabeledContent("状态", value: viewModel.modelStatusText)
+                    HStack {
+                        Button(viewModel.isLoadingModel ? "加载中…" : "立即预加载") { viewModel.preloadActiveModel() }
+                            .disabled(viewModel.isLoadingModel)
+                        Spacer()
+                        Button("卸载释放内存", role: .destructive) { viewModel.unloadResidentModel() }
+                            .disabled(!viewModel.isModelResident || viewModel.isGenerating)
+                    }
+                    Text("常驻后首句不用重新加载模型，并会预热 Metal。切到后台后 iOS 仍可能回收内存，回到 App 会自动重新预加载。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+
+                Section("局域网本地 API 端口") {
+                    Toggle("开放端口供局域网调用", isOn: Binding(
+                        get: { localAPIServer.isRunning },
+                        set: { enabled in
+                            if enabled { viewModel.startLocalAPIServer() } else { localAPIServer.stop() }
+                        }
+                    ))
+                    Stepper("端口 \(localAPIServer.port)", value: $localAPIServer.port, in: 1024...65535, step: 1)
+                        .disabled(localAPIServer.isRunning)
+                    ForEach(localAPIServer.endpointDescriptions, id: \.self) { endpoint in
+                        HStack {
+                            Text(endpoint).font(.footnote.monospaced()).textSelection(.enabled)
+                            Spacer()
+                            Button("复制") { UIPasteboard.general.string = endpoint }
+                        }
+                    }
+                    HStack {
+                        TextField("API Key（可留空）", text: $localAPIServer.apiKey)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        Button("生成") { localAPIServer.regenerateAPIKey() }
+                    }
+                    LabeledContent("已处理请求", value: "\(localAPIServer.requestCount)")
+                    if let error = localAPIServer.lastError {
+                        Text(error).font(.footnote).foregroundStyle(.red)
+                    }
+                    Text("OpenAI 兼容：GET /v1/models，POST /v1/chat/completions，支持 stream 流式与图片 image_url。其他设备把 Base URL 填上面的局域网地址即可；本机可用 127.0.0.1。服务开启时保持 App 前台，屏幕不会自动熄灭。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+
                 Section("系统提示词") {
                     TextEditor(text: $viewModel.systemPrompt)
                         .frame(minHeight: 110)
@@ -214,7 +264,7 @@ struct SettingsView: View {
                 Section("关于口袋AI") {
                     LabeledContent("本地推理", value: "llama.cpp + Metal")
                     LabeledContent("多模态", value: "libmtmd + mmproj")
-                    LabeledContent("上下文", value: "4096")
+                    LabeledContent("上下文", value: "自动 4096–8192")
                     Text("本地模型和聊天记录保存在 App 沙盒。远程 API Key 保存在 iOS 钥匙串，不会写入会话文件。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
