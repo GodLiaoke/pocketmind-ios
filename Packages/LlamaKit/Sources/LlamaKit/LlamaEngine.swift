@@ -159,8 +159,7 @@ public final class LlamaEngine: @unchecked Sendable {
 
         var modelParams = llama_model_default_params()
         modelParams.n_gpu_layers = 99 // Offload all layers to Metal.
-        modelParams.use_mmap = true
-        modelParams.use_mlock = false
+        // 当前 llama.cpp 版本默认使用 mmap 加载模型。
 
         guard let model = llama_model_load_from_file(modelURL.path, modelParams) else {
             throw LlamaEngineError.modelLoadFailed
