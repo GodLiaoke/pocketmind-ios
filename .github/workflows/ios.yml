@@ -61,8 +61,20 @@ jobs:
           rm -rf build/Payload build/PocketMind-unsigned.ipa
           mkdir -p build/Payload
           cp -R "$APP_PATH" build/Payload/
-          cd build && zip -qry PocketMind-unsigned.ipa Payload
-          ls -lh PocketMind-unsigned.ipa
+          # Many sideload/resign tools reject a completely unsigned Mach-O.
+          # Ad-hoc sign nested code first, then the app bundle, so the IPA has
+          # a valid code-signature structure that resign tools can replace.
+          find build/Payload/PocketMind.app -depth \( -name '*.framework' -o -name '*.dylib' -o -name '*.appex' \) -print0 |
+            while IFS= read -r -d '' item; do
+              codesign --force --sign - --timestamp=none "$item"
+            done
+          codesign --force --sign - --timestamp=none build/Payload/PocketMind.app
+          codesign --verify --deep --strict --verbose=2 build/Payload/PocketMind.app
+          plutil -p build/Payload/PocketMind.app/Info.plist
+          find build/Payload -maxdepth 3 -print
+          ditto -c -k --sequesterRsrc --keepParent build/Payload build/PocketMind-unsigned.ipa
+          ls -lh build/PocketMind-unsigned.ipa
+          unzip -l build/PocketMind-unsigned.ipa | head -80
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
