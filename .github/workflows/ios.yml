@@ -34,11 +34,6 @@ jobs:
           fi
           xcodegen --version
 
-      - name: Generate app icon
-        run: |
-          python3 -c "import PIL" 2>/dev/null || python3 -m pip install --quiet pillow
-          python3 scripts/generate_icon.py
-
       - name: Generate Xcode project
         run: xcodegen generate
 
@@ -103,6 +98,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          mkdir -p build
           {
             echo "GitHub Actions iOS build failed."
             echo
