@@ -30,6 +30,8 @@ public enum LlamaEngineError: LocalizedError {
     case contextCreateFailed
     case promptTooLong(tokens: Int, limit: Int)
     case decodeFailed
+    case visionLoadFailed
+    case imageLoadFailed
     case cancelled
 
     public var errorDescription: String? {
@@ -42,6 +44,10 @@ public enum LlamaEngineError: LocalizedError {
             return "上下文太长（\(tokens) tokens，上限约 \(limit)）。请清空对话后重试。"
         case .decodeFailed:
             return "推理失败，可能是内存不足或模型文件损坏。"
+        case .visionLoadFailed:
+            return "多模态投影模型加载失败，请确认模型与 mmproj 文件匹配且下载完整。"
+        case .imageLoadFailed:
+            return "图片读取失败，请换一张 JPG/PNG 图片重试。"
         case .cancelled:
             return "已停止生成。"
         }
@@ -53,6 +59,7 @@ private final class LlamaHandle {
     let model: OpaquePointer
     let context: OpaquePointer
     let vocab: OpaquePointer
+    var mtmd: OpaquePointer?
 
     init(model: OpaquePointer, context: OpaquePointer) {
         self.model = model
@@ -61,6 +68,7 @@ private final class LlamaHandle {
     }
 
     deinit {
+        if let mtmd { mtmd_free(mtmd) }
         llama_free(context)
         llama_model_free(model)
     }
@@ -72,6 +80,7 @@ private final class LlamaHandle {
 /// `cancel()` can interrupt the token loop from another thread.
 public final class LlamaEngine: @unchecked Sendable {
     public let modelURL: URL
+    public let mmprojURL: URL?
     public let contextLength: Int32
 
     private let queue = DispatchQueue(label: "com.jing.pocketmind.llama", qos: .userInitiated)
@@ -80,8 +89,9 @@ public final class LlamaEngine: @unchecked Sendable {
     private var chatTemplate: String?
     private var cancelRequested = false
 
-    public init(modelURL: URL, contextLength: Int32 = 4096) {
+    public init(modelURL: URL, mmprojURL: URL? = nil, contextLength: Int32 = 4096) {
         self.modelURL = modelURL
+        self.mmprojURL = mmprojURL
         self.contextLength = contextLength
     }
 
@@ -115,6 +125,7 @@ public final class LlamaEngine: @unchecked Sendable {
     /// hop to the main actor in the callback before touching UI state.
     public func generate(
         messages: [LlamaChatMessage],
+        imagePaths: [String] = [],
         options: LlamaGenerationOptions = LlamaGenerationOptions(),
         onChunk: @escaping @Sendable (String) -> Void
     ) async throws -> String {
@@ -124,6 +135,7 @@ public final class LlamaEngine: @unchecked Sendable {
                 do {
                     let text = try self.generateSynchronously(
                         messages: messages,
+                        imagePaths: imagePaths,
                         options: options,
                         onChunk: onChunk
                     )
@@ -162,12 +174,26 @@ public final class LlamaEngine: @unchecked Sendable {
             throw LlamaEngineError.contextCreateFailed
         }
 
-        handle = LlamaHandle(model: model, context: context)
+        let newHandle = LlamaHandle(model: model, context: context)
+        if let mmprojURL {
+            var mtmdParams = mtmd_context_params_default()
+            mtmdParams.use_gpu = true
+            mtmdParams.print_timings = false
+            mtmdParams.n_threads = threads
+            mtmdParams.warmup = false
+            mtmdParams.image_max_tokens = 1024
+            guard let mtmd = mtmd_init_from_file(mmprojURL.path, model, mtmdParams) else {
+                throw LlamaEngineError.visionLoadFailed
+            }
+            newHandle.mtmd = mtmd
+        }
+        handle = newHandle
         chatTemplate = llama_model_chat_template(model, nil).map { String(cString: $0) }
     }
 
     private func generateSynchronously(
         messages: [LlamaChatMessage],
+        imagePaths: [String],
         options: LlamaGenerationOptions,
         onChunk: @escaping @Sendable (String) -> Void
     ) throws -> String {
@@ -179,13 +205,33 @@ public final class LlamaEngine: @unchecked Sendable {
 
         llama_memory_clear(llama_get_memory(context), true)
 
-        let prompt = makePrompt(messages: messages)
-        var tokens = tokenize(prompt, vocab: vocab)
-        let limit = Int(contextLength) - options.maxTokens
-        guard tokens.count <= limit else {
-            throw LlamaEngineError.promptTooLong(tokens: tokens.count, limit: max(limit, 0))
+        var promptMessages = messages
+        if !imagePaths.isEmpty {
+            guard handle.mtmd != nil else { throw LlamaEngineError.visionLoadFailed }
+            let marker = String(cString: mtmd_default_marker())
+            if let index = promptMessages.lastIndex(where: { $0.role == "user" }) {
+                let original = promptMessages[index]
+                promptMessages[index] = LlamaChatMessage(
+                    role: original.role,
+                    content: marker + "\n" + original.content
+                )
+            }
         }
-        guard !tokens.isEmpty else { throw LlamaEngineError.decodeFailed }
+        let prompt = makePrompt(messages: promptMessages)
+        let limit = Int(contextLength) - options.maxTokens
+        if imagePaths.isEmpty {
+            let tokens = tokenize(prompt, vocab: vocab)
+            guard tokens.count <= limit else {
+                throw LlamaEngineError.promptTooLong(tokens: tokens.count, limit: max(limit, 0))
+            }
+            guard !tokens.isEmpty else { throw LlamaEngineError.decodeFailed }
+            let promptOK = tokens.withUnsafeBufferPointer { buffer in
+                llama_decode(context, llama_batch_get_one(UnsafeMutablePointer(mutating: buffer.baseAddress), Int32(buffer.count))) == 0
+            }
+            guard promptOK else { throw LlamaEngineError.decodeFailed }
+        } else {
+            try evaluateMultimodalPrompt(prompt, imagePaths: imagePaths, handle: handle, limit: limit)
+        }
 
         guard let sampler = llama_sampler_chain_init(llama_sampler_chain_default_params()) else {
             throw LlamaEngineError.decodeFailed
@@ -200,11 +246,6 @@ public final class LlamaEngine: @unchecked Sendable {
             llama_sampler_chain_add(sampler, llama_sampler_init_temp(options.temperature))
             llama_sampler_chain_add(sampler, llama_sampler_init_dist(UInt32.random(in: 1...UInt32.max)))
         }
-
-        let promptOK = tokens.withUnsafeMutableBufferPointer { buffer in
-            llama_decode(context, llama_batch_get_one(buffer.baseAddress, Int32(buffer.count))) == 0
-        }
-        guard promptOK else { throw LlamaEngineError.decodeFailed }
 
         var allBytes: [UInt8] = []
         var emittedByteCount = 0
@@ -256,6 +297,65 @@ public final class LlamaEngine: @unchecked Sendable {
         return String(decoding: allBytes, as: UTF8.self)
             .replacingOccurrences(of: "<|im_end|>", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func evaluateMultimodalPrompt(
+        _ prompt: String,
+        imagePaths: [String],
+        handle: LlamaHandle,
+        limit: Int
+    ) throws {
+        guard let mtmd = handle.mtmd else { throw LlamaEngineError.visionLoadFailed }
+        var bitmaps: [OpaquePointer] = []
+        defer { bitmaps.forEach { mtmd_bitmap_free($0) } }
+        for path in imagePaths {
+            let wrapper = mtmd_helper_bitmap_init_from_file(
+                mtmd,
+                path,
+                false,
+                mtmd_helper_init_opt_default()
+            )
+            guard let bitmap = wrapper.bitmap else { throw LlamaEngineError.imageLoadFailed }
+            bitmaps.append(bitmap)
+        }
+        guard let chunks = mtmd_input_chunks_init() else { throw LlamaEngineError.decodeFailed }
+        defer { mtmd_input_chunks_free(chunks) }
+
+        let result: Int32 = prompt.withCString { promptPointer in
+            var text = mtmd_input_text(
+                text: promptPointer,
+                text_len: prompt.utf8.count,
+                add_special: false,
+                parse_special: true
+            )
+            let bitmapPointers: [OpaquePointer?] = bitmaps.map { Optional($0) }
+            return bitmapPointers.withUnsafeBufferPointer { buffer in
+                mtmd_tokenize(
+                    mtmd,
+                    chunks,
+                    &text,
+                    buffer.baseAddress,
+                    bitmaps.count
+                )
+            }
+        }
+        guard result == 0 else { throw LlamaEngineError.imageLoadFailed }
+        let tokenCount = Int(mtmd_helper_get_n_tokens(chunks))
+        guard tokenCount <= limit else {
+            throw LlamaEngineError.promptTooLong(tokens: tokenCount, limit: max(limit, 0))
+        }
+        var newPast: llama_pos = 0
+        let evalResult = mtmd_helper_eval_chunks(
+            mtmd,
+            handle.context,
+            chunks,
+            0,
+            0,
+            512,
+            true,
+            &newPast
+        )
+        guard evalResult == 0 else { throw LlamaEngineError.decodeFailed }
     }
 
     private func makePrompt(messages: [LlamaChatMessage]) -> String {

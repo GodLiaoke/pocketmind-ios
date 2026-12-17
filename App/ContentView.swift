@@ -1,52 +1,30 @@
+import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
 struct ContentView: View {
     @StateObject private var viewModel = ChatViewModel()
-    @State private var showingSettings = false
-    @State private var showingModelPicker = false
-    @State private var showingImporter = false
-    @FocusState private var inputFocused: Bool
+    @State private var selectedTab = 0
 
     var body: some View {
-        ZStack {
-            background
-            VStack(spacing: 0) {
-                header
-                if viewModel.modelManager.activeModelURL == nil {
-                    modelSetupCard
-                        .padding(.horizontal, TW.space4)
-                        .padding(.top, TW.space3)
-                }
-                messageList
-                composer
-            }
-        }
-        .sheet(isPresented: $showingSettings) {
+        TabView(selection: $selectedTab) {
+            ChatView(viewModel: viewModel, openModels: { selectedTab = 1 }, openRemote: { selectedTab = 2 })
+                .tabItem { Label("对话", systemImage: "bubble.left.and.bubble.right.fill") }
+                .tag(0)
+
+            ModelLibraryView(viewModel: viewModel)
+                .tabItem { Label("模型", systemImage: "arrow.down.circle.fill") }
+                .tag(1)
+
+            RemoteView(viewModel: viewModel)
+                .tabItem { Label("远程", systemImage: "antenna.radiowaves.left.and.right") }
+                .tag(2)
+
             SettingsView(viewModel: viewModel)
-                .presentationDetents([.medium, .large])
+                .tabItem { Label("设置", systemImage: "slider.horizontal.3") }
+                .tag(3)
         }
-        .sheet(isPresented: $showingModelPicker) {
-            ModelPickerView(
-                viewModel: viewModel,
-                onImport: {
-                    showingModelPicker = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                        showingImporter = true
-                    }
-                }
-            )
-            .presentationDetents([.medium, .large])
-        }
-        .fileImporter(
-            isPresented: $showingImporter,
-            allowedContentTypes: [.data],
-            allowsMultipleSelection: false
-        ) { result in
-            if case .success(let urls) = result, let url = urls.first {
-                viewModel.importModel(from: url)
-            }
-        }
+        .tint(TW.sky600)
         .alert("出错了", isPresented: Binding(
             get: { viewModel.errorMessage != nil },
             set: { if !$0 { viewModel.errorMessage = nil } }
@@ -56,12 +34,78 @@ struct ContentView: View {
             Text(viewModel.errorMessage ?? "")
         }
     }
+}
 
-    // MARK: - Background (white Tailwind theme + soft sky wash)
+private struct ChatView: View {
+    @ObservedObject var viewModel: ChatViewModel
+    let openModels: () -> Void
+    let openRemote: () -> Void
+
+    @State private var showingSessions = false
+    @State private var showingPhotoPicker = false
+    @State private var showingFileImporter = false
+    @State private var photoItem: PhotosPickerItem?
+    @FocusState private var inputFocused: Bool
+
+    var body: some View {
+        ZStack {
+            background
+            VStack(spacing: 0) {
+                header
+                modeBar
+                if viewModel.currentMode == .local && viewModel.modelManager.activeModelURL == nil {
+                    setupBanner(
+                        title: "还没有本地模型",
+                        detail: "去模型页下载 Qwen2.5-VL，多模态可分析图片",
+                        actionTitle: "下载模型",
+                        action: openModels
+                    )
+                }
+                if viewModel.currentMode == .remote {
+                    setupBanner(
+                        title: viewModel.selectedRemoteProfile?.name ?? "远程对话",
+                        detail: viewModel.selectedRemoteProfile.map { "\($0.model) · \($0.baseURL)" } ?? "尚未配置",
+                        actionTitle: "管理",
+                        action: openRemote
+                    )
+                }
+                messageList
+                if let attachment = viewModel.pendingAttachment {
+                    pendingAttachmentBar(attachment)
+                }
+                composer
+            }
+        }
+        .sheet(isPresented: $showingSessions) {
+            SessionListView(viewModel: viewModel)
+                .presentationDetents([.medium, .large])
+        }
+        .photosPicker(isPresented: $showingPhotoPicker, selection: $photoItem, matching: .images)
+        .onChange(of: photoItem) { _, item in
+            guard let item else { return }
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self) {
+                    viewModel.setPendingImage(data: data)
+                }
+                photoItem = nil
+            }
+        }
+        .fileImporter(
+            isPresented: $showingFileImporter,
+            allowedContentTypes: [.image, .text, .json, .commaSeparatedText, .data],
+            allowsMultipleSelection: false
+        ) { result in
+            guard case .success(let urls) = result, let url = urls.first else { return }
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+            if let data = try? Data(contentsOf: url) {
+                viewModel.setPendingFile(data: data, fileName: url.lastPathComponent)
+            }
+        }
+    }
 
     private var background: some View {
         ZStack {
-            TW.zinc50.ignoresSafeArea()
             LinearGradient(
                 colors: [TW.sky50, TW.white, TW.zinc50],
                 startPoint: .topLeading,
@@ -74,26 +118,31 @@ struct ContentView: View {
                 .blur(radius: 60)
                 .offset(x: 150, y: -320)
             Circle()
-                .fill(Color(red: 0.93, green: 0.90, blue: 1.0).opacity(0.65))
+                .fill(Color(red: 0.93, green: 0.90, blue: 1.0).opacity(0.55))
                 .frame(width: 280, height: 280)
                 .blur(radius: 70)
                 .offset(x: -170, y: 330)
         }
     }
 
-    // MARK: - Header with Liquid Glass controls
-
     private var header: some View {
         GlassEffectContainer(spacing: 12) {
             HStack(spacing: TW.space3) {
+                Button {
+                    showingSessions = true
+                } label: {
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 17, weight: .semibold))
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.glass)
+                .accessibilityLabel("会话列表")
+
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "sparkles")
-                            .foregroundStyle(TW.sky600)
-                        Text("PocketMind")
-                            .font(.system(size: 22, weight: .bold, design: .rounded))
-                            .foregroundStyle(TW.zinc900)
-                    }
+                    Text(viewModel.currentSession?.title ?? "口袋AI")
+                        .font(.system(size: 19, weight: .bold, design: .rounded))
+                        .foregroundStyle(TW.zinc900)
+                        .lineLimit(1)
                     Text(statusLine)
                         .font(.caption)
                         .foregroundStyle(TW.zinc500)
@@ -102,36 +151,24 @@ struct ContentView: View {
 
                 Spacer()
 
-                Button {
-                    showingModelPicker = true
+                Menu {
+                    Button {
+                        viewModel.newSession(mode: .local)
+                    } label: {
+                        Label("新建本地对话", systemImage: "iphone")
+                    }
+                    Button {
+                        viewModel.newSession(mode: .remote)
+                    } label: {
+                        Label("新建远程对话", systemImage: "antenna.radiowaves.left.and.right")
+                    }
                 } label: {
-                    Image(systemName: "cpu")
+                    Image(systemName: "square.and.pencil")
                         .font(.system(size: 17, weight: .semibold))
                         .frame(width: 44, height: 44)
                 }
                 .buttonStyle(.glass)
-                .accessibilityLabel("选择模型")
-
-                Button {
-                    showingSettings = true
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 17, weight: .semibold))
-                        .frame(width: 44, height: 44)
-                }
-                .buttonStyle(.glass)
-                .accessibilityLabel("设置")
-
-                Button {
-                    viewModel.clearChat()
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 16, weight: .semibold))
-                        .frame(width: 44, height: 44)
-                }
-                .buttonStyle(.glass)
-                .disabled(viewModel.messages.isEmpty || viewModel.isGenerating)
-                .accessibilityLabel("清空对话")
+                .accessibilityLabel("新建对话")
             }
             .padding(.horizontal, TW.space4)
             .padding(.top, TW.space3)
@@ -141,85 +178,59 @@ struct ContentView: View {
 
     private var statusLine: String {
         if viewModel.isLoadingModel { return "正在加载模型到 Metal…" }
-        if viewModel.isGenerating { return "本地推理中 · \(viewModel.modelManager.activeModelDisplayName)" }
-        if viewModel.modelManager.activeModelURL != nil {
-            return "离线可用 · \(viewModel.modelManager.activeModelDisplayName)"
+        if viewModel.isGenerating {
+            return viewModel.currentMode == .local ? "本地推理中" : "远程生成中"
         }
-        return "尚未下载模型"
+        if viewModel.currentMode == .remote {
+            return "远程 · \(viewModel.selectedRemoteProfile?.model ?? "未配置")"
+        }
+        if viewModel.modelManager.activeModelURL != nil {
+            let vision = viewModel.modelManager.activeSupportsVision ? " · 支持图片" : ""
+            return "离线可用 · \(viewModel.modelManager.activeModelDisplayName)\(vision)"
+        }
+        return "口袋AI · 尚未下载模型"
     }
 
-    // MARK: - Model setup
-
-    private var modelSetupCard: some View {
-        VStack(alignment: .leading, spacing: TW.space3) {
-            HStack(spacing: TW.space3) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: TW.radiusXl, style: .continuous)
-                        .fill(TW.sky50)
-                    Image(systemName: "arrow.down.circle.fill")
-                        .font(.title2)
-                        .foregroundStyle(TW.sky600)
-                }
-                .frame(width: 48, height: 48)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("先下载一个本地模型")
-                        .font(.headline)
-                        .foregroundStyle(TW.zinc900)
-                    Text("\(viewModel.modelManager.selectedOption.name) · \(viewModel.modelManager.selectedOption.approximateSize) · 下载后完全离线")
-                        .font(.subheadline)
-                        .foregroundStyle(TW.zinc500)
-                }
-                Spacer()
+    private var modeBar: some View {
+        Picker("对话模式", selection: Binding(
+            get: { viewModel.currentMode },
+            set: { viewModel.setCurrentMode($0) }
+        )) {
+            ForEach(ChatMode.allCases, id: \.self) { mode in
+                Text(mode.rawValue).tag(mode)
             }
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, TW.space4)
+        .padding(.vertical, TW.space2)
+    }
 
-            if let progress = viewModel.modelManager.downloadProgress {
-                ProgressView(value: progress)
-                    .tint(TW.sky500)
-                HStack {
-                    Text("下载中 \(Int(progress * 100))%")
-                        .font(.caption)
-                        .foregroundStyle(TW.zinc500)
-                    Spacer()
-                    Button("取消") { viewModel.modelManager.cancelDownload() }
-                        .font(.caption.weight(.semibold))
-                }
-            } else {
-                HStack(spacing: TW.space3) {
-                    Button {
-                        viewModel.downloadModel()
-                    } label: {
-                        Label("下载模型", systemImage: "arrow.down")
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, TW.space4)
-                            .padding(.vertical, 10)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .tint(TW.sky600)
-
-                    Button {
-                        showingImporter = true
-                    } label: {
-                        Text("导入 GGUF")
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, TW.space4)
-                            .padding(.vertical, 10)
-                    }
-                    .buttonStyle(.glass)
-                }
-            }
-
-            if !viewModel.modelManager.statusText.isEmpty {
-                Text(viewModel.modelManager.statusText)
+    private func setupBanner(title: String, detail: String, actionTitle: String, action: @escaping () -> Void) -> some View {
+        HStack(spacing: TW.space3) {
+            Image(systemName: viewModel.currentMode == .local ? "arrow.down.circle.fill" : "antenna.radiowaves.left.and.right")
+                .foregroundStyle(TW.sky600)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(TW.zinc900)
+                    .lineLimit(1)
+                Text(detail)
                     .font(.caption)
                     .foregroundStyle(TW.zinc500)
+                    .lineLimit(1)
             }
+            Spacer()
+            Button(actionTitle, action: action)
+                .font(.caption.weight(.bold))
+                .buttonStyle(.glassProminent)
+                .tint(TW.sky600)
         }
-        .padding(TW.space5)
-        .twCard()
+        .padding(.horizontal, TW.space4)
+        .padding(.vertical, 10)
+        .twCard(radius: TW.radius2Xl)
+        .padding(.horizontal, TW.space4)
+        .padding(.bottom, TW.space2)
     }
-
-    // MARK: - Messages
 
     private var messageList: some View {
         ScrollViewReader { proxy in
@@ -229,8 +240,12 @@ struct ContentView: View {
                         emptyState
                     }
                     ForEach(viewModel.messages) { message in
-                        MessageBubble(message: message, isStreaming: viewModel.isGenerating && message.id == viewModel.messages.last?.id)
-                            .id(message.id)
+                        MessageBubble(
+                            message: message,
+                            attachmentURL: message.attachment.map { viewModel.attachmentURL(for: $0) },
+                            isStreaming: viewModel.isGenerating && message.id == viewModel.messages.last?.id
+                        )
+                        .id(message.id)
                     }
                     Color.clear.frame(height: 1).id("bottom")
                 }
@@ -243,34 +258,34 @@ struct ContentView: View {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
             }
+            .onChange(of: viewModel.currentSessionID) { _, _ in
+                proxy.scrollTo("bottom", anchor: .bottom)
+            }
         }
     }
 
     private var emptyState: some View {
         VStack(spacing: TW.space5) {
-            ZStack {
-                Circle()
-                    .fill(TW.sky50)
-                    .frame(width: 88, height: 88)
-                Image(systemName: "brain.head.profile")
-                    .font(.system(size: 38, weight: .medium))
-                    .foregroundStyle(TW.sky600)
-            }
+            Image(systemName: "sparkles")
+                .font(.system(size: 38, weight: .medium))
+                .foregroundStyle(TW.sky600)
+                .frame(width: 88, height: 88)
+                .background(TW.sky50, in: Circle())
 
             VStack(spacing: TW.space2) {
-                Text("你的口袋本地 AI")
+                Text("口袋AI")
                     .font(.title2.weight(.bold))
                     .foregroundStyle(TW.zinc900)
-                Text("模型在 iPhone 本机运行，聊天内容不离开设备。")
+                Text("本地多模态模型离线分析图片，也可以切换远程服务继续聊。")
                     .font(.subheadline)
                     .foregroundStyle(TW.zinc500)
                     .multilineTextAlignment(.center)
             }
 
             VStack(spacing: TW.space3) {
-                suggestion("用一句话解释什么是液态玻璃设计")
-                suggestion("帮我写一个 SwiftUI 白色主题按钮")
-                suggestion("给我一个今天的学习计划")
+                suggestion("分析我上传的图片，指出重要细节")
+                suggestion("帮我制定一个今天的学习计划")
+                suggestion("用简洁的话解释什么是液态玻璃设计")
             }
         }
         .frame(maxWidth: .infinity)
@@ -299,12 +314,67 @@ struct ContentView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Composer (Liquid Glass)
+    private func pendingAttachmentBar(_ attachment: PendingAttachment) -> some View {
+        HStack(spacing: TW.space3) {
+            if attachment.kind == .image, let image = UIImage(data: attachment.data) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 44, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            } else {
+                Image(systemName: attachment.kind == .text ? "doc.text.fill" : "paperclip")
+                    .foregroundStyle(TW.sky600)
+                    .frame(width: 44, height: 44)
+                    .background(TW.sky50, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(attachment.fileName)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(TW.zinc900)
+                    .lineLimit(1)
+                Text(attachment.kind == .image ? "将由多模态模型分析" : "附件将随消息发送")
+                    .font(.caption)
+                    .foregroundStyle(TW.zinc500)
+            }
+            Spacer()
+            Button {
+                viewModel.pendingAttachment = nil
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(TW.zinc400)
+            }
+        }
+        .padding(.horizontal, TW.space3)
+        .padding(.vertical, 8)
+        .twCard(radius: TW.radius2Xl)
+        .padding(.horizontal, TW.space4)
+        .padding(.bottom, TW.space2)
+    }
 
     private var composer: some View {
         GlassEffectContainer(spacing: 12) {
-            HStack(alignment: .bottom, spacing: TW.space3) {
-                TextField("问点什么…", text: $viewModel.input, axis: .vertical)
+            HStack(alignment: .bottom, spacing: TW.space2) {
+                Menu {
+                    Button {
+                        showingPhotoPicker = true
+                    } label: {
+                        Label("上传图片", systemImage: "photo")
+                    }
+                    Button {
+                        showingFileImporter = true
+                    } label: {
+                        Label("上传文件", systemImage: "doc")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 19, weight: .bold))
+                        .frame(width: 46, height: 50)
+                }
+                .buttonStyle(.glass)
+                .accessibilityLabel("添加附件")
+
+                TextField("问点什么，或上传附件分析…", text: $viewModel.input, axis: .vertical)
                     .font(.body)
                     .foregroundStyle(TW.zinc900)
                     .lineLimit(1...5)
@@ -345,10 +415,134 @@ struct ContentView: View {
     }
 }
 
-// MARK: - Bubble
+private struct SessionListView: View {
+    @ObservedObject var viewModel: ChatViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var searchText = ""
+    @State private var renamingSession: ChatSession?
+    @State private var renameText = ""
+
+    private var filteredSessions: [ChatSession] {
+        guard !searchText.isEmpty else { return viewModel.sessions }
+        return viewModel.sessions.filter {
+            $0.title.localizedCaseInsensitiveContains(searchText)
+                || $0.preview.localizedCaseInsensitiveContains(searchText)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button {
+                        viewModel.newSession(mode: .local)
+                        dismiss()
+                    } label: {
+                        Label("新建本地对话", systemImage: "iphone")
+                    }
+                    Button {
+                        viewModel.newSession(mode: .remote)
+                        dismiss()
+                    } label: {
+                        Label("新建远程对话", systemImage: "antenna.radiowaves.left.and.right")
+                    }
+                }
+
+                Section("会话") {
+                    ForEach(filteredSessions) { session in
+                        Button {
+                            viewModel.selectSession(session)
+                            dismiss()
+                        } label: {
+                            HStack(spacing: TW.space3) {
+                                Image(systemName: session.mode == .local ? "iphone" : "antenna.radiowaves.left.and.right")
+                                    .foregroundStyle(TW.sky600)
+                                    .frame(width: 36, height: 36)
+                                    .background(TW.sky50, in: Circle())
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack {
+                                        Text(session.title)
+                                            .font(.headline)
+                                            .foregroundStyle(TW.zinc900)
+                                            .lineLimit(1)
+                                        if session.isPinned {
+                                            Image(systemName: "pin.fill")
+                                                .font(.caption2)
+                                                .foregroundStyle(TW.sky600)
+                                        }
+                                    }
+                                    Text(session.preview)
+                                        .font(.caption)
+                                        .foregroundStyle(TW.zinc500)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                VStack(alignment: .trailing, spacing: 3) {
+                                    Text(session.mode.rawValue)
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(TW.sky600)
+                                    Text(session.updatedAt, style: .time)
+                                        .font(.caption2)
+                                        .foregroundStyle(TW.zinc400)
+                                }
+                                if session.id == viewModel.currentSessionID {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(TW.sky600)
+                                }
+                            }
+                        }
+                        .swipeActions(edge: .leading) {
+                            Button {
+                                viewModel.togglePin(session)
+                            } label: {
+                                Label(session.isPinned ? "取消置顶" : "置顶", systemImage: "pin")
+                            }
+                            .tint(TW.sky500)
+                        }
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                viewModel.deleteSession(session)
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                            Button {
+                                renamingSession = session
+                                renameText = session.title
+                            } label: {
+                                Label("重命名", systemImage: "pencil")
+                            }
+                            .tint(TW.zinc500)
+                        }
+                    }
+                }
+            }
+            .searchable(text: $searchText, prompt: "搜索会话")
+            .navigationTitle("会话")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .alert("重命名会话", isPresented: Binding(
+                get: { renamingSession != nil },
+                set: { if !$0 { renamingSession = nil } }
+            )) {
+                TextField("会话名称", text: $renameText)
+                Button("取消", role: .cancel) { renamingSession = nil }
+                Button("保存") {
+                    if let session = renamingSession {
+                        viewModel.renameSession(session, title: renameText)
+                    }
+                    renamingSession = nil
+                }
+            }
+        }
+    }
+}
 
 private struct MessageBubble: View {
     let message: ChatMessage
+    let attachmentURL: URL?
     let isStreaming: Bool
 
     var body: some View {
@@ -365,20 +559,32 @@ private struct MessageBubble: View {
     }
 
     private var avatar: some View {
-        ZStack {
-            Circle().fill(TW.sky50)
-            Image(systemName: "sparkles")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(TW.sky600)
-        }
-        .frame(width: 34, height: 34)
-        .overlay {
-            Circle().stroke(TW.zinc200, lineWidth: 1)
-        }
+        Image(systemName: "sparkles")
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(TW.sky600)
+            .frame(width: 34, height: 34)
+            .background(TW.sky50, in: Circle())
+            .overlay { Circle().stroke(TW.zinc200, lineWidth: 1) }
     }
 
     private var bubble: some View {
-        Group {
+        VStack(alignment: .leading, spacing: TW.space3) {
+            if let attachment = message.attachment {
+                if attachment.kind == .image,
+                   let attachmentURL,
+                   let image = UIImage(contentsOfFile: attachmentURL.path) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: 240, maxHeight: 240)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                } else {
+                    Label(attachment.fileName, systemImage: "paperclip")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(message.role == .user ? Color.white.opacity(0.9) : TW.zinc500)
+                }
+            }
+
             if message.content.isEmpty && isStreaming {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
@@ -406,128 +612,5 @@ private struct MessageBubble: View {
             }
         }
         .shadow(color: Color.black.opacity(0.04), radius: 8, x: 0, y: 3)
-    }
-}
-
-// MARK: - Settings
-
-private struct SettingsView: View {
-    @ObservedObject var viewModel: ChatViewModel
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("系统提示词") {
-                    TextEditor(text: $viewModel.systemPrompt)
-                        .frame(minHeight: 96)
-                }
-                Section("生成参数") {
-                    VStack(alignment: .leading) {
-                        HStack {
-                            Text("温度")
-                            Spacer()
-                            Text(viewModel.temperature, format: .number.precision(.fractionLength(2)))
-                                .foregroundStyle(.secondary)
-                        }
-                        Slider(value: $viewModel.temperature, in: 0...1.2, step: 0.05)
-                    }
-                    VStack(alignment: .leading) {
-                        HStack {
-                            Text("最大回复 tokens")
-                            Spacer()
-                            Text("\(Int(viewModel.maxTokens))")
-                                .foregroundStyle(.secondary)
-                        }
-                        Slider(value: $viewModel.maxTokens, in: 128...2048, step: 128)
-                    }
-                }
-                Section {
-                    Text("上下文长度固定为 4096，这是 8GB 内存 iPhone 上较稳妥的设置。模型通过 llama.cpp + Metal 在本机推理。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .navigationTitle("设置")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
-            }
-        }
-    }
-}
-
-// MARK: - Model picker
-
-private struct ModelPickerView: View {
-    @ObservedObject var viewModel: ChatViewModel
-    let onImport: () -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section("内置模型") {
-                    ForEach(ModelOption.all) { option in
-                        Button {
-                            viewModel.selectBuiltInModel(option)
-                        } label: {
-                            HStack(spacing: TW.space3) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(option.name)
-                                        .font(.headline)
-                                        .foregroundStyle(TW.zinc900)
-                                    Text(option.detail)
-                                        .font(.subheadline)
-                                        .foregroundStyle(TW.zinc500)
-                                    Text(viewModel.modelManager.isDownloaded(option) ? "已下载" : option.approximateSize)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(viewModel.modelManager.isDownloaded(option) ? TW.emerald500 : TW.zinc400)
-                                }
-                                Spacer()
-                                if viewModel.modelManager.selectedModelID == option.id
-                                    && viewModel.modelManager.importedModelName == nil {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(TW.sky600)
-                                }
-                            }
-                            .padding(.vertical, 4)
-                        }
-                    }
-                }
-
-                Section("自定义模型") {
-                    Button {
-                        onImport()
-                    } label: {
-                        Label("从文件导入 GGUF", systemImage: "folder")
-                    }
-                    if let imported = viewModel.modelManager.importedModelName {
-                        HStack {
-                            Text(imported)
-                                .lineLimit(1)
-                            Spacer()
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(TW.sky600)
-                        }
-                    }
-                }
-
-                Section {
-                    Button(role: .destructive) {
-                        viewModel.modelManager.deleteSelectedModel()
-                    } label: {
-                        Label("删除当前内置模型文件", systemImage: "trash")
-                    }
-                }
-            }
-            .navigationTitle("模型")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
-            }
-        }
     }
 }
