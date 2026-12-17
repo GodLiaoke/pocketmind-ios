@@ -24,6 +24,8 @@ struct ModelLibraryView: View {
                 categoryMatches = !option.vision
             case .reasoning:
                 categoryMatches = option.category == .reasoning
+            case .code:
+                categoryMatches = option.category == .code
             }
             let searchMatches = searchText.isEmpty
                 || option.name.localizedCaseInsensitiveContains(searchText)
