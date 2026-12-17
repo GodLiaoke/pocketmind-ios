@@ -1,0 +1,334 @@
+import Foundation
+import llama
+
+public struct LlamaChatMessage: Sendable {
+    public let role: String
+    public let content: String
+
+    public init(role: String, content: String) {
+        self.role = role
+        self.content = content
+    }
+}
+
+public struct LlamaGenerationOptions: Sendable {
+    public var maxTokens: Int
+    public var temperature: Float
+    public var topP: Float
+    public var topK: Int32
+
+    public init(maxTokens: Int = 1024, temperature: Float = 0.7, topP: Float = 0.9, topK: Int32 = 40) {
+        self.maxTokens = maxTokens
+        self.temperature = temperature
+        self.topP = topP
+        self.topK = topK
+    }
+}
+
+public enum LlamaEngineError: LocalizedError {
+    case modelLoadFailed
+    case contextCreateFailed
+    case promptTooLong(tokens: Int, limit: Int)
+    case decodeFailed
+    case cancelled
+
+    public var errorDescription: String? {
+        switch self {
+        case .modelLoadFailed:
+            return "模型加载失败。文件可能不完整，或不是 llama.cpp 支持的 GGUF。"
+        case .contextCreateFailed:
+            return "模型上下文创建失败，可能是内存不足。"
+        case .promptTooLong(let tokens, let limit):
+            return "上下文太长（\(tokens) tokens，上限约 \(limit)）。请清空对话后重试。"
+        case .decodeFailed:
+            return "推理失败，可能是内存不足或模型文件损坏。"
+        case .cancelled:
+            return "已停止生成。"
+        }
+    }
+}
+
+/// Owns llama.cpp pointers and frees them exactly once.
+private final class LlamaHandle {
+    let model: OpaquePointer
+    let context: OpaquePointer
+    let vocab: OpaquePointer
+
+    init(model: OpaquePointer, context: OpaquePointer) {
+        self.model = model
+        self.context = context
+        self.vocab = llama_model_get_vocab(model)
+    }
+
+    deinit {
+        llama_free(context)
+        llama_model_free(model)
+    }
+}
+
+/// A small, serial llama.cpp wrapper for on-device chat.
+///
+/// Generation runs on a dedicated queue so the UI stays responsive and
+/// `cancel()` can interrupt the token loop from another thread.
+public final class LlamaEngine: @unchecked Sendable {
+    public let modelURL: URL
+    public let contextLength: Int32
+
+    private let queue = DispatchQueue(label: "com.jing.pocketmind.llama", qos: .userInitiated)
+    private let stateLock = NSLock()
+    private var handle: LlamaHandle?
+    private var chatTemplate: String?
+    private var cancelRequested = false
+
+    public init(modelURL: URL, contextLength: Int32 = 4096) {
+        self.modelURL = modelURL
+        self.contextLength = contextLength
+    }
+
+    public func load() async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async {
+                do {
+                    try self.loadSynchronously()
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    public func unload() {
+        queue.async {
+            self.handle = nil
+            self.chatTemplate = nil
+        }
+    }
+
+    public func cancel() {
+        stateLock.lock()
+        cancelRequested = true
+        stateLock.unlock()
+    }
+
+    /// Streams decoded text chunks. The callback is invoked on the engine queue;
+    /// hop to the main actor in the callback before touching UI state.
+    public func generate(
+        messages: [LlamaChatMessage],
+        options: LlamaGenerationOptions = LlamaGenerationOptions(),
+        onChunk: @escaping @Sendable (String) -> Void
+    ) async throws -> String {
+        resetCancel()
+        return try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                do {
+                    let text = try self.generateSynchronously(
+                        messages: messages,
+                        options: options,
+                        onChunk: onChunk
+                    )
+                    continuation.resume(returning: text)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    // MARK: - Internals (engine queue only)
+
+    private func loadSynchronously() throws {
+        if handle != nil { return }
+
+        llama_backend_init()
+
+        var modelParams = llama_model_default_params()
+        modelParams.n_gpu_layers = 99 // Offload all layers to Metal.
+
+        guard let model = llama_model_load_from_file(modelURL.path, modelParams) else {
+            throw LlamaEngineError.modelLoadFailed
+        }
+
+        var contextParams = llama_context_default_params()
+        contextParams.n_ctx = UInt32(contextLength)
+        contextParams.n_batch = UInt32(contextLength)
+        contextParams.n_ubatch = 512
+        let threads = Int32(max(2, ProcessInfo.processInfo.activeProcessorCount - 2))
+        contextParams.n_threads = threads
+        contextParams.n_threads_batch = threads
+
+        guard let context = llama_init_from_model(model, contextParams) else {
+            llama_model_free(model)
+            throw LlamaEngineError.contextCreateFailed
+        }
+
+        handle = LlamaHandle(model: model, context: context)
+        chatTemplate = llama_model_chat_template(model, nil).map { String(cString: $0) }
+    }
+
+    private func generateSynchronously(
+        messages: [LlamaChatMessage],
+        options: LlamaGenerationOptions,
+        onChunk: @escaping @Sendable (String) -> Void
+    ) throws -> String {
+        try loadSynchronously()
+        guard let handle else { throw LlamaEngineError.modelLoadFailed }
+
+        let context = handle.context
+        let vocab = handle.vocab
+
+        llama_memory_clear(llama_get_memory(context), true)
+
+        let prompt = makePrompt(messages: messages)
+        var tokens = tokenize(prompt, vocab: vocab)
+        let limit = Int(contextLength) - options.maxTokens
+        guard tokens.count <= limit else {
+            throw LlamaEngineError.promptTooLong(tokens: tokens.count, limit: max(limit, 0))
+        }
+        guard !tokens.isEmpty else { throw LlamaEngineError.decodeFailed }
+
+        guard let sampler = llama_sampler_chain_init(llama_sampler_chain_default_params()) else {
+            throw LlamaEngineError.decodeFailed
+        }
+        defer { llama_sampler_free(sampler) }
+
+        if options.temperature <= 0.01 {
+            llama_sampler_chain_add(sampler, llama_sampler_init_greedy())
+        } else {
+            llama_sampler_chain_add(sampler, llama_sampler_init_top_k(options.topK))
+            llama_sampler_chain_add(sampler, llama_sampler_init_top_p(options.topP, 1))
+            llama_sampler_chain_add(sampler, llama_sampler_init_temp(options.temperature))
+            llama_sampler_chain_add(sampler, llama_sampler_init_dist(UInt32.random(in: 1...UInt32.max)))
+        }
+
+        let promptOK = tokens.withUnsafeMutableBufferPointer { buffer in
+            llama_decode(context, llama_batch_get_one(buffer.baseAddress, Int32(buffer.count))) == 0
+        }
+        guard promptOK else { throw LlamaEngineError.decodeFailed }
+
+        var allBytes: [UInt8] = []
+        var emittedByteCount = 0
+
+        func emitCompleteUTF8Prefix(flush: Bool = false) {
+            guard emittedByteCount < allBytes.count else { return }
+            let pending = Array(allBytes[emittedByteCount...])
+            if flush {
+                let text = String(decoding: pending, as: UTF8.self)
+                emittedByteCount = allBytes.count
+                if !text.isEmpty { onChunk(text) }
+                return
+            }
+            // Hold back a possibly incomplete multi-byte UTF-8 sequence.
+            for trim in 0...min(3, pending.count) {
+                let candidate = Array(pending.dropLast(trim))
+                if candidate.isEmpty { return }
+                if let text = String(bytes: candidate, encoding: .utf8) {
+                    emittedByteCount += candidate.count
+                    if !text.isEmpty { onChunk(text) }
+                    return
+                }
+            }
+        }
+
+        for _ in 0..<options.maxTokens {
+            if isCancelRequested() {
+                emitCompleteUTF8Prefix(flush: true)
+                throw LlamaEngineError.cancelled
+            }
+
+            var token = llama_sampler_sample(sampler, context, -1)
+            if llama_vocab_is_eog(vocab, token) {
+                break
+            }
+
+            allBytes += piece(for: token, vocab: vocab)
+            emitCompleteUTF8Prefix()
+
+            let status = withUnsafeMutablePointer(to: &token) { pointer in
+                llama_decode(context, llama_batch_get_one(pointer, 1))
+            }
+            if status != 0 {
+                break
+            }
+        }
+
+        emitCompleteUTF8Prefix(flush: true)
+        return String(decoding: allBytes, as: UTF8.self)
+            .replacingOccurrences(of: "<|im_end|>", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func makePrompt(messages: [LlamaChatMessage]) -> String {
+        let roles = messages.map { strdup($0.role)! }
+        let contents = messages.map { strdup($0.content)! }
+        defer { (roles + contents).forEach { free($0) } }
+
+        var chat = zip(roles, contents).map { llama_chat_message(role: $0, content: $1) }
+        var buffer = [CChar](repeating: 0, count: 16_384)
+        var count = llama_chat_apply_template(
+            chatTemplate,
+            &chat,
+            chat.count,
+            true,
+            &buffer,
+            Int32(buffer.count)
+        )
+
+        if count > buffer.count {
+            buffer = [CChar](repeating: 0, count: Int(count) + 1)
+            count = llama_chat_apply_template(
+                chatTemplate,
+                &chat,
+                chat.count,
+                true,
+                &buffer,
+                Int32(buffer.count)
+            )
+        }
+
+        if count > 0 {
+            return String(
+                decoding: buffer.prefix(Int(count)).map { UInt8(bitPattern: $0) },
+                as: UTF8.self
+            )
+        }
+
+        // ChatML fallback (Qwen and many other instruct models).
+        return messages
+            .map { "<|im_start|>\($0.role)\n\($0.content)<|im_end|>\n" }
+            .joined() + "<|im_start|>assistant\n"
+    }
+
+    private func tokenize(_ text: String, vocab: OpaquePointer) -> [llama_token] {
+        let length = Int32(text.utf8.count)
+        let needed = -llama_tokenize(vocab, text, length, nil, 0, false, true)
+        guard needed > 0 else { return [] }
+
+        var tokens = [llama_token](repeating: 0, count: Int(needed))
+        let count = llama_tokenize(vocab, text, length, &tokens, needed, false, true)
+        return count > 0 ? Array(tokens.prefix(Int(count))) : []
+    }
+
+    private func piece(for token: llama_token, vocab: OpaquePointer) -> [UInt8] {
+        var buffer = [CChar](repeating: 0, count: 64)
+        var count = llama_token_to_piece(vocab, token, &buffer, Int32(buffer.count), 0, false)
+        if count < 0 {
+            buffer = [CChar](repeating: 0, count: Int(-count))
+            count = llama_token_to_piece(vocab, token, &buffer, Int32(buffer.count), 0, false)
+        }
+        guard count > 0 else { return [] }
+        return buffer.prefix(Int(count)).map { UInt8(bitPattern: $0) }
+    }
+
+    private func resetCancel() {
+        stateLock.lock()
+        cancelRequested = false
+        stateLock.unlock()
+    }
+
+    private func isCancelRequested() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return cancelRequested
+    }
+}

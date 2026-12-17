@@ -1,0 +1,9 @@
+*.xcodeproj/
+build/
+DerivedData/
+.DS_Store
+*.ipa
+*.gguf
+App/Info.plist
+App/PocketMind.entitlements
+App/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png

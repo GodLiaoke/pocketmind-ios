@@ -1,0 +1,58 @@
+name: PocketMind
+options:
+  bundleIdPrefix: com.jing
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+packages:
+  LlamaKit:
+    path: Packages/LlamaKit
+targets:
+  PocketMind:
+    type: application
+    platform: iOS
+    sources:
+      - App
+    dependencies:
+      - package: LlamaKit
+        product: LlamaKit
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: PocketMind
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIRequiresFullScreen: false
+        ITSAppUsesNonExemptEncryption: false
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+    entitlements:
+      path: App/PocketMind.entitlements
+      properties:
+        com.apple.developer.kernel.increased-memory-limit: true
+        com.apple.developer.kernel.extended-virtual-addressing: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.jing.pocketmind
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_PREVIEWS: YES
+schemes:
+  PocketMind:
+    build:
+      targets:
+        PocketMind: all
+    run:
+      config: Debug
+    archive:
+      config: Release
