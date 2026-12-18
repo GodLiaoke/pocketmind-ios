@@ -25,7 +25,7 @@ struct ModelLibraryView: View {
             case .text:
                 categoryMatches = !option.vision
             case .reasoning:
-                categoryMatches = option.category == .reasoning
+                categoryMatches = option.category == .reasoning || option.tags.contains("深度思考")
             case .code:
                 categoryMatches = option.category == .code
             }
@@ -41,6 +41,7 @@ struct ModelLibraryView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: TW.space4) {
+                    deviceCard
                     storageCard
                     categoryPicker
                     ForEach(filteredModels) { option in
@@ -63,6 +64,41 @@ struct ModelLibraryView: View {
                 }
             }
         }
+    }
+
+    private var deviceCard: some View {
+        VStack(alignment: .leading, spacing: TW.space3) {
+            HStack(spacing: TW.space3) {
+                Image(systemName: "memorychip.fill")
+                    .font(.title2).foregroundStyle(TW.sky600)
+                    .frame(width: 52, height: 52)
+                    .background(TW.sky50, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("本机运行内存 \(DeviceInfo.physicalMemoryText)")
+                        .font(.headline).foregroundStyle(TW.zinc900)
+                    Text(DeviceInfo.deviceSummary)
+                        .font(.caption).foregroundStyle(TW.zinc500)
+                    Text("按 iOS 单 App 可用内存估算，模型预算约 \(ByteCountFormatter.string(fromByteCount: DeviceInfo.modelBudgetBytes, countStyle: .file))（含上下文缓存）")
+                        .font(.caption).foregroundStyle(TW.zinc500)
+                }
+                Spacer()
+            }
+            Text("为你推荐").font(.subheadline.weight(.bold)).foregroundStyle(TW.zinc900)
+            ForEach(DeviceInfo.recommended) { option in
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkles").foregroundStyle(TW.sky600).font(.caption)
+                    Text(option.name).font(.subheadline.weight(.semibold)).foregroundStyle(TW.zinc900)
+                    Text(option.approximateSize).font(.caption).foregroundStyle(TW.zinc500)
+                    Spacer()
+                    Text(DeviceInfo.fit(for: option).rawValue)
+                        .font(.caption2.weight(.bold)).foregroundStyle(.white)
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(TW.emerald500, in: Capsule())
+                }
+            }
+        }
+        .padding(TW.space4)
+        .twCard()
     }
 
     private var storageCard: some View {
@@ -127,6 +163,11 @@ struct ModelLibraryView: View {
                         .font(.subheadline)
                         .foregroundStyle(TW.zinc500)
                     HStack(spacing: 6) {
+                        Text(DeviceInfo.fit(for: option).rawValue)
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 7).padding(.vertical, 3)
+                            .background(DeviceInfo.fit(for: option) == .smooth ? TW.emerald500 : (DeviceInfo.fit(for: option) == .ok ? TW.sky600 : TW.rose500), in: Capsule())
                         ForEach(option.tags, id: \.self) { tag in
                             Text(tag)
                                 .font(.caption2.weight(.semibold))

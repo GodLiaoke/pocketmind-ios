@@ -241,7 +241,7 @@ struct SettingsView: View {
                     Toggle("启动后预加载并常驻", isOn: $viewModel.keepModelResident)
                     LabeledContent("状态", value: viewModel.modelStatusText)
                     HStack {
-                        Button(viewModel.isLoadingModel ? "加载中…" : "立即预加载") { viewModel.preloadActiveModel() }
+                        Button(viewModel.isLoadingModel ? "加载中…" : "立即预加载") { viewModel.preloadActiveModel(force: true) }
                             .disabled(viewModel.isLoadingModel)
                         Spacer()
                         Button("卸载释放内存", role: .destructive) { viewModel.unloadResidentModel() }
@@ -366,6 +366,11 @@ struct SettingsView: View {
                 }
 
 
+                Section("深度思考") {
+                    Toggle("深度思考模式", isOn: $viewModel.deepThinkEnabled)
+                    Text("开启后模型先在 <think> 中拆解、比较方案并自查，再给最终答案；思考过程可折叠查看，回复长度自动加倍。配合 Qwen3 Thinking、DeepSeek R1 蒸馏、DeepSeek V4 魔改等模型效果最好。聊天页输入框上方也可快速开关。")
+                        .font(.caption).foregroundStyle(TW.zinc500)
+                }
                 Section("联网搜索") {
                     Toggle("发送前联网搜索", isOn: $viewModel.webSearchEnabled)
                     Text("开启后，每条消息会先用 DuckDuckGo/Bing 搜索最新资料（免 Key），把结果和来源一起给模型，本地和远程对话都适用。聊天页输入框上方也可快速开关。")

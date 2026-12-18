@@ -53,7 +53,6 @@ private struct ChatView: View {
             background
             VStack(spacing: 0) {
                 header
-                modeBar
                 if viewModel.currentMode == .local && viewModel.modelManager.activeModelURL == nil {
                     setupBanner(
                         title: "还没有本地模型",
@@ -98,24 +97,7 @@ private struct ChatView: View {
     }
 
     private var background: some View {
-        ZStack {
-            LinearGradient(
-                colors: [TW.sky50, TW.white, TW.zinc50],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
-            Circle()
-                .fill(TW.sky100.opacity(0.75))
-                .frame(width: 320, height: 320)
-                .blur(radius: 60)
-                .offset(x: 150, y: -320)
-            Circle()
-                .fill(Color(red: 0.93, green: 0.90, blue: 1.0).opacity(0.55))
-                .frame(width: 280, height: 280)
-                .blur(radius: 70)
-                .offset(x: -170, y: 330)
-        }
+        Color(red: 0.980, green: 0.976, blue: 0.961).ignoresSafeArea()
     }
 
     private var header: some View {
@@ -128,7 +110,8 @@ private struct ChatView: View {
                         .font(.system(size: 17, weight: .semibold))
                         .frame(width: 40, height: 40)
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.plain)
+                .foregroundStyle(TW.zinc900)
                 .accessibilityLabel("会话列表")
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -160,7 +143,8 @@ private struct ChatView: View {
                         .font(.system(size: 17, weight: .semibold))
                         .frame(width: 40, height: 40)
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.plain)
+                .foregroundStyle(TW.zinc900)
                 .accessibilityLabel("新建对话")
             }
             .padding(.horizontal, TW.space4)
@@ -170,6 +154,7 @@ private struct ChatView: View {
     }
 
     private var statusLine: String {
+        if viewModel.isGenerating && viewModel.deepThinkEnabled { return "深度思考中…" }
         if viewModel.isSearchingWeb { return "正在联网搜索最新资料…" }
         if viewModel.isLoadingModel { return "正在加载模型到 Metal…" }
         if viewModel.isGenerating {
@@ -268,10 +253,10 @@ private struct ChatView: View {
                 .background(TW.sky50, in: Circle())
 
             VStack(spacing: TW.space2) {
-                Text("口袋AI")
-                    .font(.title2.weight(.bold))
+                Text("你好，有什么可以帮你？")
+                    .font(.title2.weight(.semibold))
                     .foregroundStyle(TW.zinc900)
-                Text("本地多模态模型离线分析图片，也可以切换远程服务继续聊。")
+                Text("本地模型离线运行，也可切换远程服务。开启深度思考，回答会先推理再作答。")
                     .font(.subheadline)
                     .foregroundStyle(TW.zinc500)
                     .multilineTextAlignment(.center)
@@ -349,7 +334,30 @@ private struct ChatView: View {
 
     private var composer: some View {
         VStack(spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
+                Button {
+                    viewModel.deepThinkEnabled.toggle()
+                } label: {
+                    Label(viewModel.deepThinkEnabled ? "深度思考开" : "深度思考", systemImage: "brain")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(viewModel.deepThinkEnabled ? TW.zinc900 : TW.white, in: Capsule())
+                        .foregroundStyle(viewModel.deepThinkEnabled ? Color.white : TW.zinc500)
+                        .overlay { Capsule().stroke(TW.zinc200, lineWidth: 1) }
+                }
+                .buttonStyle(.plain)
+                Button {
+                    viewModel.setCurrentMode(viewModel.currentMode == .local ? .remote : .local)
+                } label: {
+                    Label(viewModel.currentMode == .local ? "本地" : "远程", systemImage: viewModel.currentMode == .local ? "iphone" : "antenna.radiowaves.left.and.right")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(TW.white, in: Capsule())
+                        .foregroundStyle(TW.zinc500)
+                        .overlay { Capsule().stroke(TW.zinc200, lineWidth: 1) }
+                }
+                .buttonStyle(.plain)
                 Button {
                     viewModel.webSearchEnabled.toggle()
                 } label: {
@@ -379,6 +387,7 @@ private struct ChatView: View {
                 }
             }
             .padding(.horizontal, TW.space4)
+            }
         GlassEffectContainer(spacing: 12) {
             HStack(alignment: .bottom, spacing: TW.space2) {
                 Menu {
@@ -407,7 +416,9 @@ private struct ChatView: View {
                     .focused($inputFocused)
                     .padding(.horizontal, TW.space4)
                     .padding(.vertical, 11)
-                    .liquidGlass(cornerRadius: 26)
+                    .background(TW.white, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .overlay { RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(TW.zinc200, lineWidth: 1) }
+                    .shadow(color: Color.black.opacity(0.05), radius: 10, x: 0, y: 3)
 
                 if viewModel.isGenerating {
                     Button {
@@ -430,7 +441,7 @@ private struct ChatView: View {
                             .frame(width: 44, height: 44)
                     }
                     .buttonStyle(.glassProminent)
-                    .tint(TW.sky600)
+                    .tint(TW.zinc900)
                     .disabled(!viewModel.canSend)
                     .accessibilityLabel("发送")
                 }
@@ -573,12 +584,30 @@ private struct MessageBubble: View {
     let attachmentURL: URL?
     let isStreaming: Bool
 
+    private var thinkText: String? {
+        guard message.role == .assistant, let start = message.content.range(of: "<think>") else { return nil }
+        let rest = message.content[start.upperBound...]
+        if let end = rest.range(of: "</think>") {
+            let text = String(rest[..<end.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : text
+        }
+        let text = String(rest).trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? "正在推理…" : text
+    }
+
+    private var answerText: String {
+        guard message.role == .assistant, message.content.contains("<think>") else { return message.content }
+        if let end = message.content.range(of: "</think>") {
+            return String(message.content[end.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return ""
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: TW.space3) {
             if message.role == .assistant {
-                avatar
                 bubble
-                Spacer(minLength: 36)
+                Spacer(minLength: 12)
             } else {
                 Spacer(minLength: 36)
                 bubble
@@ -609,7 +638,7 @@ private struct MessageBubble: View {
                 } else {
                     Label(attachment.fileName, systemImage: "paperclip")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(message.role == .user ? Color.white.opacity(0.9) : TW.zinc500)
+                        .foregroundStyle(TW.zinc500)
                 }
             }
 
@@ -622,7 +651,24 @@ private struct MessageBubble: View {
                 }
             } else if message.role == .assistant {
                 VStack(alignment: .leading, spacing: TW.space3) {
-                    ForEach(CodeBlockParser.parse(message.content)) { segment in
+                    if let think = thinkText {
+                        DisclosureGroup {
+                            Text(think)
+                                .font(.callout)
+                                .foregroundStyle(TW.zinc500)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.top, 6)
+                        } label: {
+                            Label(isStreaming && !message.content.contains("</think>") ? "深度思考中…" : "深度思考过程", systemImage: "brain")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(TW.zinc500)
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 9)
+                        .background(TW.zinc50, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(TW.zinc200, lineWidth: 1) }
+                    }
+                    ForEach(CodeBlockParser.parse(answerText)) { segment in
                         switch segment {
                         case .text(_, let text):
                             Text(text)
@@ -646,22 +692,15 @@ private struct MessageBubble: View {
             } else {
                 Text(message.content)
                     .font(.body)
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(TW.zinc900)
                     .textSelection(.enabled)
             }
         }
-        .padding(.horizontal, TW.space4)
-        .padding(.vertical, 11)
+        .padding(.horizontal, message.role == .user ? TW.space4 : 2)
+        .padding(.vertical, message.role == .user ? 11 : 2)
         .background(
-            message.role == .user ? TW.sky600 : TW.white,
-            in: RoundedRectangle(cornerRadius: TW.radius2Xl, style: .continuous)
+            message.role == .user ? TW.zinc100 : Color.clear,
+            in: RoundedRectangle(cornerRadius: 22, style: .continuous)
         )
-        .overlay {
-            if message.role == .assistant {
-                RoundedRectangle(cornerRadius: TW.radius2Xl, style: .continuous)
-                    .stroke(TW.zinc200, lineWidth: 1)
-            }
-        }
-        .shadow(color: Color.black.opacity(0.04), radius: 8, x: 0, y: 3)
     }
 }

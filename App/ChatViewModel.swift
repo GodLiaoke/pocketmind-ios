@@ -20,6 +20,8 @@ final class ChatViewModel: ObservableObject {
     @Published var isGenerating = false
     @Published var webSearchEnabled: Bool { didSet { UserDefaults.standard.set(webSearchEnabled, forKey: "webSearchEnabled") } }
     @Published var isSearchingWeb = false
+    @Published var deepThinkEnabled: Bool { didSet { UserDefaults.standard.set(deepThinkEnabled, forKey: "deepThinkEnabled") } }
+    private var userUnloaded = false // 用户手动卸载后禁止自动预加载，直到主动加载/选模型/发送
     private var pendingSearchContext = ""
     private var engineBusy = false // 仅本地引擎真正生成时为 true，与界面 isGenerating 分开，避免远程调用本机服务时自判忙碌
     @Published var isLoadingModel = false
@@ -78,6 +80,7 @@ final class ChatViewModel: ObservableObject {
         maxTokens = savedMaxTokens == 0 ? 1024 : savedMaxTokens
         keepModelResident = UserDefaults.standard.object(forKey: "keepModelResident") as? Bool ?? true
         webSearchEnabled = UserDefaults.standard.bool(forKey: "webSearchEnabled")
+        deepThinkEnabled = UserDefaults.standard.bool(forKey: "deepThinkEnabled")
         selectedPersonaID = UserDefaults.standard.string(forKey: "selectedPersonaID") ?? ModelPersona.all[0].id
         if let raw = UserDefaults.standard.string(forKey: "selectedRemoteProfileID") {
             selectedRemoteProfileID = UUID(uuidString: raw)
@@ -274,6 +277,7 @@ final class ChatViewModel: ObservableObject {
         guard !text.isEmpty || pendingAttachment != nil else { return }
 
         let mode = currentMode
+        if mode == .local { userUnloaded = false }
         if mode == .local, modelManager.activeModelURL == nil {
             errorMessage = "请先到「模型」页下载一个本地模型，或切换到远程对话。"
             return
@@ -366,7 +370,16 @@ final class ChatViewModel: ObservableObject {
     }
 
     private var effectiveSystemPrompt: String {
-        pendingSearchContext.isEmpty ? systemPrompt : systemPrompt + "\n\n" + pendingSearchContext
+        var prompt = systemPrompt
+        if deepThinkEnabled {
+            prompt += "\n\n【深度思考模式】回答前先深入思考：拆解问题、列出关键约束、比较不同方案、检查边界与错误。把思考过程完整写在 <think> 和 </think> 之间，思考结束后在标签外给出最终答案。思考要具体，不要空话；最终答案不要重复思考过程。"
+        }
+        if !pendingSearchContext.isEmpty { prompt += "\n\n" + pendingSearchContext }
+        return prompt
+    }
+
+    private var effectiveMaxTokens: Int {
+        deepThinkEnabled ? min(4096, max(Int(maxTokens) * 2, 2048)) : Int(maxTokens)
     }
 
     private func defaultPrompt(for attachment: ChatAttachment?) -> String {
@@ -397,8 +410,8 @@ final class ChatViewModel: ObservableObject {
             ? [attachmentURL(for: history.last!.attachment!).path]
             : []
         let options = LlamaGenerationOptions(
-            maxTokens: Int(maxTokens),
-            temperature: Float(temperature),
+            maxTokens: effectiveMaxTokens,
+            temperature: Float(deepThinkEnabled ? min(temperature, 0.6) : temperature),
             topP: 0.9,
             topK: 40
         )
@@ -442,7 +455,7 @@ final class ChatViewModel: ObservableObject {
         let reply = try await client.streamChat(
             messages: remoteMessages,
             temperature: temperature,
-            maxTokens: Int(maxTokens)
+            maxTokens: effectiveMaxTokens
         ) { chunk in
             Task { @MainActor in
                 self.appendChunk(chunk, sessionID: sessionID, assistantID: assistantID)
@@ -488,6 +501,7 @@ final class ChatViewModel: ObservableObject {
     // MARK: - Model actions
 
     func downloadModel(_ option: ModelOption) {
+        userUnloaded = false
         Task {
             do {
                 try await modelManager.download(option)
@@ -502,6 +516,7 @@ final class ChatViewModel: ObservableObject {
     }
 
     func selectModel(_ option: ModelOption) {
+        userUnloaded = false
         modelManager.selectedModelID = option.id
         modelManager.useBuiltInModel()
         if let id = currentSessionID {
@@ -512,6 +527,7 @@ final class ChatViewModel: ObservableObject {
     }
 
     func importModel(from url: URL) {
+        userUnloaded = false
         do {
             try modelManager.importModel(from: url)
             unloadEngine()
@@ -521,7 +537,13 @@ final class ChatViewModel: ObservableObject {
         }
     }
 
-    func preloadActiveModel() {
+    func preloadActiveModel(force: Bool = false) {
+        if force { userUnloaded = false }
+        guard !userUnloaded else {
+            modelStatusText = "模型已卸载（不会自动重载）"
+            isModelResident = false
+            return
+        }
         guard let modelURL = modelManager.activeModelURL else {
             modelStatusText = "模型未下载"
             isModelResident = false
@@ -538,11 +560,13 @@ final class ChatViewModel: ObservableObject {
     }
 
     func unloadResidentModel() {
+        userUnloaded = true
         unloadEngine()
-        modelStatusText = "模型已卸载"
+        modelStatusText = "模型已卸载（不会自动重载）"
     }
 
     func startLocalAPIServer() {
+        userUnloaded = false
         preloadActiveModel()
         localAPIServer.start()
     }
