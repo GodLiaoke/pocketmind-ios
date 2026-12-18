@@ -357,7 +357,7 @@ private struct ChatView: View {
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 10).padding(.vertical, 6)
                         .background(viewModel.webSearchEnabled ? TW.sky600 : TW.zinc100, in: Capsule())
-                        .foregroundStyle(viewModel.webSearchEnabled ? Color.white : TW.zinc600)
+                        .foregroundStyle(viewModel.webSearchEnabled ? Color.white : TW.zinc500)
                 }
                 .buttonStyle(.plain)
                 if viewModel.isSearchingWeb {
@@ -373,7 +373,7 @@ private struct ChatView: View {
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 10).padding(.vertical, 6)
                             .background(TW.zinc100, in: Capsule())
-                            .foregroundStyle(TW.zinc600)
+                            .foregroundStyle(TW.zinc500)
                     }
                     .buttonStyle(.plain)
                 }
