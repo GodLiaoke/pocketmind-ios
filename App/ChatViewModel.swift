@@ -18,6 +18,10 @@ final class ChatViewModel: ObservableObject {
     @Published var input: String = ""
     @Published var pendingAttachment: PendingAttachment?
     @Published var isGenerating = false
+    @Published var tokensPerSecond: Double = 0
+    @Published var generatedTokenCount: Int = 0
+    private var generationStartedAt: Date?
+    private var lastSpeedUpdateAt: Date?
     @Published var webSearchEnabled: Bool { didSet { UserDefaults.standard.set(webSearchEnabled, forKey: "webSearchEnabled") } }
     @Published var isSearchingWeb = false
     @Published var deepThinkEnabled: Bool { didSet { UserDefaults.standard.set(deepThinkEnabled, forKey: "deepThinkEnabled") } }
@@ -327,6 +331,10 @@ final class ChatViewModel: ObservableObject {
         pendingAttachment = nil
         errorMessage = nil
         isGenerating = true
+        generatedTokenCount = 0
+        tokensPerSecond = 0
+        generationStartedAt = nil
+        lastSpeedUpdateAt = nil
 
         generationTask = Task {
             do {
@@ -415,7 +423,7 @@ final class ChatViewModel: ObservableObject {
         let mmprojURL = modelManager.activeMMProjURL
         let engine = try await prepareEngine(modelURL: modelURL, mmprojURL: mmprojURL)
         guard let session = sessions.first(where: { $0.id == sessionID }) else { return }
-        let history = Array(session.messages.dropLast().suffix(12))
+        let history = Array(session.messages.dropLast().suffix(40))
         var promptMessages = [LlamaChatMessage(role: "system", content: effectiveSystemPrompt)]
         promptMessages += history.map { message in
             LlamaChatMessage(role: message.role.rawValue, content: promptContent(for: message))
@@ -452,7 +460,7 @@ final class ChatViewModel: ObservableObject {
             throw NSError(domain: "PocketMind", code: 3, userInfo: [NSLocalizedDescriptionKey: "尚未配置远程服务。"])
         }
         guard let session = sessions.first(where: { $0.id == sessionID }) else { return }
-        let history = Array(session.messages.dropLast().suffix(20))
+        let history = Array(session.messages.dropLast().suffix(40))
         var remoteMessages = [RemoteChatMessage(role: "system", content: effectiveSystemPrompt, imageData: nil)]
         remoteMessages += history.map { message in
             var imageData: Data?
@@ -496,6 +504,17 @@ final class ChatViewModel: ObservableObject {
     }
 
     private func appendChunk(_ chunk: String, sessionID: UUID, assistantID: UUID) {
+        // 实时 tok/s：本地每 chunk 约 1 token，远程按字符估算。
+        if generationStartedAt == nil { generationStartedAt = Date() }
+        generatedTokenCount += max(1, chunk.unicodeScalars.count / 2)
+        let now = Date()
+        if lastSpeedUpdateAt == nil || now.timeIntervalSince(lastSpeedUpdateAt!) >= 0.25 {
+            lastSpeedUpdateAt = now
+            if let started = generationStartedAt {
+                let elapsed = max(now.timeIntervalSince(started), 0.01)
+                tokensPerSecond = Double(generatedTokenCount) / elapsed
+            }
+        }
         updateSession(sessionID, save: false) { session in
             if let index = session.messages.firstIndex(where: { $0.id == assistantID }) {
                 session.messages[index].content += chunk
@@ -651,7 +670,7 @@ final class ChatViewModel: ObservableObject {
         let started = Date()
         let fileSize = modelManager.fileSize(at: modelURL)
         // 小模型给更大上下文；大模型保守一些，避免 KV Cache 挤爆内存。
-        let contextLength: Int32 = mmprojURL != nil ? 4096 : (fileSize <= 1_200_000_000 ? 8192 : (fileSize <= 2_800_000_000 ? 6144 : 4096))
+        let contextLength: Int32 = mmprojURL != nil ? 6144 : (fileSize <= 1_200_000_000 ? 16384 : (fileSize <= 2_800_000_000 ? 12288 : 8192)) // KV Q8 量化后内存减半，上下文翻倍
         let newEngine = LlamaEngine(modelURL: modelURL, mmprojURL: mmprojURL, contextLength: contextLength)
         do {
             try await newEngine.load()

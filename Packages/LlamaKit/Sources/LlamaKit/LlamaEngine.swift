@@ -167,11 +167,19 @@ public final class LlamaEngine: @unchecked Sendable {
 
         var contextParams = llama_context_default_params()
         contextParams.n_ctx = UInt32(contextLength)
-        contextParams.n_batch = UInt32(contextLength)
+        contextParams.n_batch = UInt32(min(Int(contextLength), 2048))
         contextParams.n_ubatch = 1024
         let threads = Int32(max(2, ProcessInfo.processInfo.activeProcessorCount - 2))
         contextParams.n_threads = threads
-        contextParams.n_threads_batch = threads
+        contextParams.n_threads_batch = Int32(ProcessInfo.processInfo.activeProcessorCount)
+        // 邪修性能包：KV Cache 量化到 Q8_0（内存减半，上下文翻倍）+
+        // Flash Attention + KQV/算子全卸载 Metal + 关闭性能统计开销。
+        contextParams.type_k = GGML_TYPE_Q8_0
+        contextParams.type_v = GGML_TYPE_Q8_0
+        contextParams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED
+        contextParams.offload_kqv = true
+        contextParams.op_offload = true
+        contextParams.no_perf = true
 
         guard let context = llama_init_from_model(model, contextParams) else {
             llama_model_free(model)
@@ -248,10 +256,17 @@ public final class LlamaEngine: @unchecked Sendable {
                 throw LlamaEngineError.promptTooLong(tokens: tokens.count, limit: hardPromptLimit)
             }
             guard !tokens.isEmpty else { throw LlamaEngineError.decodeFailed }
-            let promptOK = tokens.withUnsafeBufferPointer { buffer in
-                llama_decode(context, llama_batch_get_one(UnsafeMutablePointer(mutating: buffer.baseAddress), Int32(buffer.count))) == 0
+            // 硬盘 KV 前缀缓存：命中上次落盘的 KV 状态时，只解码新增部分，
+            // 多轮对话的提示词处理从 O(全历史) 降到 O(新消息)。
+            let reused = restoreDiskKVCache(context: context, promptTokens: tokens)
+            let remaining = Array(tokens.dropFirst(reused))
+            if !remaining.isEmpty {
+                let promptOK = remaining.withUnsafeBufferPointer { buffer in
+                    llama_decode(context, llama_batch_get_one(UnsafeMutablePointer(mutating: buffer.baseAddress), Int32(buffer.count))) == 0
+                }
+                guard promptOK else { throw LlamaEngineError.decodeFailed }
             }
-            guard promptOK else { throw LlamaEngineError.decodeFailed }
+            promptTokensForCache = tokens
         } else {
             promptTokenCount = try evaluateMultimodalPrompt(prompt, imagePaths: imagePaths, handle: handle, limit: hardPromptLimit)
         }
@@ -272,6 +287,7 @@ public final class LlamaEngine: @unchecked Sendable {
 
         var allBytes: [UInt8] = []
         var emittedByteCount = 0
+        var decodedGeneratedTokens: [llama_token] = []
 
         func emitCompleteUTF8Prefix(flush: Bool = false) {
             guard emittedByteCount < allBytes.count else { return }
@@ -315,12 +331,62 @@ public final class LlamaEngine: @unchecked Sendable {
             if status != 0 {
                 break
             }
+            decodedGeneratedTokens.append(token)
         }
 
         emitCompleteUTF8Prefix(flush: true)
+        if imagePaths.isEmpty, !promptTokensForCache.isEmpty {
+            saveDiskKVCache(context: context, tokens: promptTokensForCache + decodedGeneratedTokens)
+        }
         return String(decoding: allBytes, as: UTF8.self)
             .replacingOccurrences(of: "<|im_end|>", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var promptTokensForCache: [llama_token] = []
+
+    private var diskKVCacheURLs: (state: URL, tokens: URL) {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("KVCache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let key = "\(modelURL.deletingPathExtension().lastPathComponent)-\(contextLength)"
+        return (dir.appendingPathComponent(key + ".bin"), dir.appendingPathComponent(key + ".json"))
+    }
+
+    /// 返回已复用的前缀 token 数；失败返回 0 并清空 KV 走全量解码。
+    private func restoreDiskKVCache(context: OpaquePointer, promptTokens: [llama_token]) -> Int {
+        let urls = diskKVCacheURLs
+        guard let data = try? Data(contentsOf: urls.tokens),
+              let saved = try? JSONDecoder().decode([Int32].self, from: data),
+              saved.count >= 128 else { return 0 }
+        var prefix = 0
+        while prefix < min(saved.count, promptTokens.count), saved[prefix] == promptTokens[prefix] {
+            prefix += 1
+        }
+        guard prefix >= 128, prefix < promptTokens.count else { return 0 }
+        var loaded = [llama_token](repeating: 0, count: saved.count)
+        var loadedCount = 0
+        let ok = loaded.withUnsafeMutableBufferPointer { buffer in
+            llama_state_seq_load_file(context, urls.state.path, 0, buffer.baseAddress, buffer.count, &loadedCount)
+        }
+        guard ok, loadedCount == saved.count else {
+            llama_memory_clear(llama_get_memory(context), true)
+            return 0
+        }
+        // 截断到共同前缀，丢弃上次回复之后的部分。
+        _ = llama_memory_seq_rm(llama_get_memory(context), 0, llama_pos(prefix), -1)
+        return prefix
+    }
+
+    private func saveDiskKVCache(context: OpaquePointer, tokens: [llama_token]) {
+        guard tokens.count >= 128 else { return }
+        let urls = diskKVCacheURLs
+        let ok = tokens.withUnsafeBufferPointer { buffer in
+            llama_state_seq_save_file(context, urls.state.path, 0, buffer.baseAddress, buffer.count)
+        }
+        if ok, let data = try? JSONEncoder().encode(tokens) {
+            try? data.write(to: urls.tokens, options: .atomic)
+        }
     }
 
     private func evaluateMultimodalPrompt(

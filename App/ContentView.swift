@@ -491,8 +491,28 @@ private struct ChatView: View {
             }
             .padding(.horizontal, TW.space4)
             .padding(.top, 2)
-            .padding(.bottom, TW.space2)
+            .padding(.bottom, 2)
         }
+            if viewModel.isGenerating || viewModel.generatedTokenCount > 0 {
+                HStack(spacing: 5) {
+                    Image(systemName: "gauge.with.dots.needle.67percent")
+                    Text("tok: \(String(format: "%.1f", viewModel.tokensPerSecond))/s")
+                        .fontWeight(.semibold)
+                        .monospacedDigit()
+                    Text("· 已生成 \(viewModel.generatedTokenCount) tok")
+                        .monospacedDigit()
+                    if viewModel.isGenerating {
+                        Circle().fill(TW.emerald500).frame(width: 6, height: 6)
+                    }
+                    Spacer()
+                }
+                .font(.caption)
+                .foregroundStyle(TW.zinc500)
+                .padding(.horizontal, TW.space4 + 4)
+                .padding(.bottom, TW.space2)
+            } else {
+                Spacer().frame(height: TW.space2)
+            }
         }
     }
 }
