@@ -337,10 +337,23 @@ final class ChatViewModel: ObservableObject {
                     pendingSearchContext = WebSearch.contextText(query: displayText, results: results)
                     isSearchingWeb = false
                 }
-                if mode == .local {
-                    try await generateLocal(sessionID: sessionID, assistantID: assistantID)
-                } else {
-                    try await generateRemote(sessionID: sessionID, assistantID: assistantID)
+                var currentAssistantID = assistantID
+                for round in 0..<4 {
+                    if mode == .local {
+                        try await generateLocal(sessionID: sessionID, assistantID: currentAssistantID)
+                    } else {
+                        try await generateRemote(sessionID: sessionID, assistantID: currentAssistantID)
+                    }
+                    guard round < 3,
+                          let reply = sessions.first(where: { $0.id == sessionID })?.messages.first(where: { $0.id == currentAssistantID })?.content,
+                          let call = ToolRegistry.parseCall(from: reply) else { break }
+                    let result = await ToolRegistry.execute(call)
+                    let nextID = UUID()
+                    updateSession(sessionID) { session in
+                        session.messages.append(ChatMessage(role: .assistant, content: "🔧 工具调用 · \(call.name)\n```tool-result\n\(result)\n```"))
+                        session.messages.append(ChatMessage(id: nextID, role: .assistant, content: ""))
+                    }
+                    currentAssistantID = nextID
                 }
             } catch is CancellationError {
                 markStopped(sessionID: sessionID, assistantID: assistantID)
@@ -375,6 +388,7 @@ final class ChatViewModel: ObservableObject {
             prompt += "\n\n【深度思考模式】回答前先深入思考：拆解问题、列出关键约束、比较不同方案、检查边界与错误。把思考过程完整写在 <think> 和 </think> 之间，思考结束后在标签外给出最终答案。思考要具体，不要空话；最终答案不要重复思考过程。"
         }
         if !pendingSearchContext.isEmpty { prompt += "\n\n" + pendingSearchContext }
+        prompt += ToolRegistry.promptDescription
         return prompt
     }
 

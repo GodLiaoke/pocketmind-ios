@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @StateObject private var viewModel = ChatViewModel()
     @State private var selectedTab = 0
+    @State private var showSplash = true
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -26,6 +27,18 @@ struct ContentView: View {
                 .tag(3)
         }
         .tint(TW.sky600)
+        .overlay {
+            if showSplash {
+                SplashView()
+                    .transition(.opacity)
+                    .zIndex(10)
+            }
+        }
+        .onAppear {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.1) {
+                withAnimation(.easeInOut(duration: 0.45)) { showSplash = false }
+            }
+        }
         .alert("出错了", isPresented: Binding(
             get: { viewModel.errorMessage != nil },
             set: { if !$0 { viewModel.errorMessage = nil } }
@@ -68,10 +81,35 @@ private struct ChatView: View {
                 composer
             }
         }
-        .sheet(isPresented: $showingSessions) {
-            SessionListView(viewModel: viewModel)
-                .presentationDetents([.medium, .large])
+        .overlay {
+            if showingSessions {
+                ZStack(alignment: .leading) {
+                    Color.black.opacity(0.32)
+                        .ignoresSafeArea()
+                        .onTapGesture { withAnimation(.easeInOut(duration: 0.28)) { showingSessions = false } }
+                    SessionListView(viewModel: viewModel, onClose: {
+                        withAnimation(.easeInOut(duration: 0.28)) { showingSessions = false }
+                    })
+                    .frame(width: min(330, UIScreen.main.bounds.width * 0.86))
+                    .background(Color(red: 0.980, green: 0.976, blue: 0.961))
+                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .shadow(color: Color.black.opacity(0.18), radius: 24, x: 8, y: 0)
+                    .ignoresSafeArea(edges: .vertical)
+                    .transition(.move(edge: .leading))
+                }
+                .zIndex(5)
+            }
         }
+        .gesture(
+            DragGesture(minimumDistance: 24)
+                .onEnded { value in
+                    if value.startLocation.x < 28 && value.translation.width > 70 {
+                        withAnimation(.easeInOut(duration: 0.28)) { showingSessions = true }
+                    } else if showingSessions && value.translation.width < -70 {
+                        withAnimation(.easeInOut(duration: 0.28)) { showingSessions = false }
+                    }
+                }
+        )
         .photosPicker(isPresented: $showingPhotoPicker, selection: $photoItem, matching: .images)
         .onChange(of: photoItem) { _, item in
             guard let item else { return }
@@ -104,7 +142,7 @@ private struct ChatView: View {
         GlassEffectContainer(spacing: 12) {
             HStack(spacing: TW.space3) {
                 Button {
-                    showingSessions = true
+                    withAnimation(.easeInOut(duration: 0.28)) { showingSessions = true }
                 } label: {
                     Image(systemName: "sidebar.left")
                         .font(.system(size: 17, weight: .semibold))
@@ -456,7 +494,7 @@ private struct ChatView: View {
 
 private struct SessionListView: View {
     @ObservedObject var viewModel: ChatViewModel
-    @Environment(\.dismiss) private var dismiss
+    var onClose: () -> Void = {}
     @State private var searchText = ""
     @State private var renamingSession: ChatSession?
     @State private var renameText = ""
@@ -475,13 +513,13 @@ private struct SessionListView: View {
                 Section {
                     Button {
                         viewModel.newSession(mode: .local)
-                        dismiss()
+                        onClose()
                     } label: {
                         Label("新建本地对话", systemImage: "iphone")
                     }
                     Button {
                         viewModel.newSession(mode: .remote)
-                        dismiss()
+                        onClose()
                     } label: {
                         Label("新建远程对话", systemImage: "antenna.radiowaves.left.and.right")
                     }
@@ -491,7 +529,7 @@ private struct SessionListView: View {
                     ForEach(filteredSessions) { session in
                         Button {
                             viewModel.selectSession(session)
-                            dismiss()
+                            onClose()
                         } label: {
                             HStack(spacing: TW.space3) {
                                 Image(systemName: session.mode == .local ? "iphone" : "antenna.radiowaves.left.and.right")
@@ -556,10 +594,10 @@ private struct SessionListView: View {
                 }
             }
             .searchable(text: $searchText, prompt: "搜索会话")
-            .navigationTitle("会话")
+            .navigationTitle("口袋AI")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                    Button("完成") { onClose() }
                 }
             }
             .alert("重命名会话", isPresented: Binding(
@@ -584,6 +622,15 @@ private struct MessageBubble: View {
     let attachmentURL: URL?
     let isStreaming: Bool
 
+    private var toolResult: (title: String, body: String)? {
+        guard message.content.hasPrefix("🔧"),
+              let start = message.content.range(of: "```tool-result"),
+              let end = message.content.range(of: "```", range: start.upperBound..<message.content.endIndex) else { return nil }
+        let title = String(message.content[..<start.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = String(message.content[start.upperBound..<end.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return (title, body)
+    }
+
     private var thinkText: String? {
         guard message.role == .assistant, let start = message.content.range(of: "<think>") else { return nil }
         let rest = message.content[start.upperBound...]
@@ -596,9 +643,15 @@ private struct MessageBubble: View {
     }
 
     private var answerText: String {
-        guard message.role == .assistant, message.content.contains("<think>") else { return message.content }
-        if let end = message.content.range(of: "</think>") {
-            return String(message.content[end.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if toolResult != nil { return "" }
+        // 去掉工具调用代码块本身，只展示正文
+        var content = message.content
+        if let start = content.range(of: "```tool"), let end = content.range(of: "```", range: start.upperBound..<content.endIndex) {
+            content.removeSubrange(start.lowerBound..<end.upperBound)
+        }
+        guard message.role == .assistant, content.contains("<think>") else { return content.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if let end = content.range(of: "</think>") {
+            return String(content[end.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return ""
     }
@@ -651,6 +704,20 @@ private struct MessageBubble: View {
                 }
             } else if message.role == .assistant {
                 VStack(alignment: .leading, spacing: TW.space3) {
+                    if let tool = toolResult {
+                        DisclosureGroup {
+                            Text(tool.body)
+                                .font(.callout).foregroundStyle(TW.zinc500)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.top, 6)
+                        } label: {
+                            Label(tool.title, systemImage: "wrench.and.screwdriver")
+                                .font(.caption.weight(.semibold)).foregroundStyle(TW.sky600)
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 9)
+                        .background(TW.sky50, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
                     if let think = thinkText {
                         DisclosureGroup {
                             Text(think)

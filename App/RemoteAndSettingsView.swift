@@ -258,6 +258,25 @@ struct SettingsView: View {
                             if enabled { viewModel.startLocalAPIServer() } else { localAPIServer.stop() }
                         }
                     ))
+                    if let ip = localAPIServer.wifiIPAddress, let endpoint = localAPIServer.wifiEndpoint {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("局域网 IP：\(ip)", systemImage: "wifi")
+                                .font(.headline)
+                            Text("同一 Wi-Fi 下的电脑/平板/手机，把 Base URL 填为：")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            HStack {
+                                Text(endpoint).font(.body.monospaced().weight(.semibold)).textSelection(.enabled)
+                                Spacer()
+                                Button("复制地址") { UIPasteboard.general.string = endpoint }
+                            }
+                            Text(localAPIServer.isRunning ? "服务运行中，其他设备现在即可调用。" : "服务未开启，打开上方开关后即可调用。")
+                                .font(.footnote).foregroundStyle(localAPIServer.isRunning ? TW.emerald500 : .secondary)
+                        }
+                        .padding(.vertical, 4)
+                    } else {
+                        Label("未检测到 Wi-Fi 局域网 IP，请先连接 Wi-Fi", systemImage: "wifi.slash")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     Stepper("端口 \(localAPIServer.port)", value: $localAPIServer.port, in: 1024...65535, step: 1)
                         .disabled(localAPIServer.isRunning)
                     ForEach(localAPIServer.endpointDescriptions, id: \.self) { endpoint in
@@ -434,13 +453,37 @@ struct SettingsView: View {
                     .disabled(viewModel.messages.isEmpty || viewModel.isGenerating)
                 }
 
-                Section("关于口袋AI") {
+                Section("工具与权限") {
+                    ForEach(ToolRegistry.all) { tool in
+                        Toggle(isOn: Binding(
+                            get: { ToolRegistry.isEnabled(tool.id) },
+                            set: { ToolRegistry.setEnabled(tool.id, $0); viewModel.objectWillChange.send() }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Label(tool.name, systemImage: tool.icon).foregroundStyle(.primary)
+                                Text(tool.detail).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    Text("参考 DSH-GO 的工具架构：工具注册表统一管理、按工具授权开关、调用过程在对话里折叠展示、结果回喂模型继续推理（最多 3 轮）。模型输出 ```tool 代码块时自动执行已授权工具。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+
+                Section("关于我们") {
+                    LabeledContent("应用", value: "口袋AI PocketMind")
+                    LabeledContent("作者", value: "WhyJ1ng")
+                    LabeledContent("AI 协作", value: "MuseAI")
+                    HStack {
+                        Text("QQ")
+                        Spacer()
+                        Text("1844222527").foregroundStyle(.secondary).textSelection(.enabled)
+                        Button("复制") { UIPasteboard.general.string = "1844222527" }
+                    }
                     LabeledContent("本地推理", value: "llama.cpp + Metal")
-                    LabeledContent("多模态", value: "libmtmd + mmproj")
-                    LabeledContent("上下文", value: "自动 4096–8192")
+                    NavigationLink("隐私策略") { LegalTextView(title: "隐私策略", text: LegalText.privacy) }
+                    NavigationLink("使用条款") { LegalTextView(title: "使用条款", text: LegalText.terms) }
                     Text("本地模型和聊天记录保存在 App 沙盒。远程 API Key 保存在 iOS 钥匙串，不会写入会话文件。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("设置")

@@ -162,6 +162,10 @@ final class LocalAPIServer: ObservableObject {
         return Array(Set(addresses)).sorted()
     }
 
+    /// 当前 Wi-Fi 局域网 IP（en0 优先），未连 Wi-Fi 时为 nil。
+    var wifiIPAddress: String? { lanAddresses.first }
+    var wifiEndpoint: String? { wifiIPAddress.map { "http://\($0):\(port)/v1" } }
+
     var endpointDescriptions: [String] {
         var values = ["http://127.0.0.1:\(port)/v1"]
         values += lanAddresses.map { "http://\($0):\(port)/v1" }

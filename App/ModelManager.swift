@@ -254,6 +254,8 @@ final class ModelManager: NSObject, ObservableObject {
     private var lastUIUpdate = Date.distantPast
     private var smoothedSpeed: Double = 0
     private var downloadContinuation: CheckedContinuation<Void, Error>?
+    private var parallelTask: Task<Void, Error>?
+    private var pauseRequested = false
 
     override init() {
         selectedModelID = UserDefaults.standard.string(forKey: "selectedModelID") ?? ModelOption.all[0].id
@@ -291,7 +293,11 @@ final class ModelManager: NSObject, ObservableObject {
     }
 
     func downloadedBytes(for option: ModelOption) -> Int64 {
-        option.files.reduce(0) { $0 + min(fileSize(at: localURL(for: $1)), $1.sizeBytes) }
+        option.files.reduce(0) { sum, file in
+            let done = min(fileSize(at: localURL(for: file)), file.sizeBytes)
+            let parts = isFileDownloaded(file) ? 0 : ParallelDownloader.existingPartBytes(destination: localURL(for: file))
+            return sum + min(done + parts, file.sizeBytes)
+        }
     }
 
     var activeModelURL: URL? {
@@ -372,53 +378,94 @@ final class ModelManager: NSObject, ObservableObject {
             refreshStates()
             return
         }
-        guard currentTask == nil else {
+        guard parallelTask == nil else {
             throw NSError(domain: "PocketMind", code: 1, userInfo: [NSLocalizedDescriptionKey: "已有模型正在下载，请先暂停或等待完成。"])
         }
         selectedModelID = option.id
         useBuiltInModel()
         currentOption = option
-        currentSourceIndex = 0
-        currentFileIndex = option.files.firstIndex(where: { !isFileDownloaded($0) }) ?? option.files.count
-        completedBytesBeforeCurrentFile = option.files.prefix(currentFileIndex).reduce(0) { $0 + $1.sizeBytes }
-        lastProgressDate = Date()
-        lastProgressBytes = completedBytesBeforeCurrentFile
-        updateState(option, status: .downloading, downloaded: completedBytesBeforeCurrentFile)
-
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            downloadContinuation = continuation
-            startCurrentFile()
+        pauseRequested = false
+        let task = Task<Void, Error> { @MainActor in
+            var completed: Int64 = 0
+            for (index, file) in option.files.enumerated() {
+                if self.isFileDownloaded(file) {
+                    completed += file.sizeBytes
+                    continue
+                }
+                self.currentFileIndex = index
+                self.completedBytesBeforeCurrentFile = completed
+                self.lastProgressDate = Date()
+                self.lastProgressBytes = completed
+                self.smoothedSpeed = 0
+                self.statusText = "多线程下载中（\(ParallelDownloader.threadCount) 线程 · 支持断点续传）"
+                let base = completed
+                try await ParallelDownloader.download(
+                    urls: file.downloadURLs,
+                    destination: self.localURL(for: file),
+                    totalSize: file.sizeBytes
+                ) { fileBytes in
+                    Task { @MainActor in
+                        let downloaded = base + fileBytes
+                        let now = Date()
+                        guard now.timeIntervalSince(self.lastUIUpdate) >= 0.15 else { return }
+                        self.lastUIUpdate = now
+                        let elapsed = now.timeIntervalSince(self.lastProgressDate)
+                        if elapsed >= 0.15 {
+                            let instant = Double(max(0, downloaded - self.lastProgressBytes)) / elapsed
+                            self.smoothedSpeed = self.smoothedSpeed == 0 ? instant : self.smoothedSpeed * 0.65 + instant * 0.35
+                            self.lastProgressDate = now
+                            self.lastProgressBytes = downloaded
+                        }
+                        self.updateState(option, status: .downloading, downloaded: downloaded, fileName: file.fileName, speed: self.smoothedSpeed)
+                    }
+                }
+                completed += file.sizeBytes
+            }
         }
+        parallelTask = task
+        do {
+            try await task.value
+        } catch {
+            parallelTask = nil
+            currentOption = nil
+            if pauseRequested {
+                var state = state(for: option)
+                state.status = .paused
+                state.speedBytesPerSecond = 0
+                state.downloadedBytes = downloadedBytes(for: option)
+                state.progress = option.totalSizeBytes > 0 ? Double(state.downloadedBytes) / Double(option.totalSizeBytes) : 0
+                downloadStates[option.id] = state
+                statusText = "已暂停，进度已保存，可断点续传"
+            } else if !(error is CancellationError) {
+                var state = state(for: option)
+                state.status = .failed(error.localizedDescription)
+                state.speedBytesPerSecond = 0
+                downloadStates[option.id] = state
+            }
+            throw error
+        }
+        parallelTask = nil
         currentOption = nil
+        updateState(option, status: .completed, downloaded: option.totalSizeBytes)
         refreshStates()
         statusText = "下载完成：\(option.name)"
     }
 
     func pauseDownload(_ option: ModelOption) {
-        guard currentOption?.id == option.id, let task = currentTask else { return }
+        guard currentOption?.id == option.id else { return }
+        pauseRequested = true
         var immediate = state(for: option); immediate.status = .paused; immediate.speedBytesPerSecond = 0
         downloadStates[option.id] = immediate
-        let fileName = option.files[currentFileIndex].fileName
-        task.cancel(byProducingResumeData: { [weak self] data in
-            Task { @MainActor in
-                guard let self else { return }
-                if let data { self.resumeDataByFile[fileName] = data }
-                self.currentTask = nil
-                var state = self.state(for: option)
-                state.status = .paused
-                state.speedBytesPerSecond = 0
-                self.downloadStates[option.id] = state
-                self.downloadContinuation?.resume(throwing: CancellationError())
-                self.downloadContinuation = nil
-                self.currentOption = nil
-            }
-        })
+        parallelTask?.cancel()
     }
 
     func cancelDownload(_ option: ModelOption) {
         var immediate = state(for: option); immediate.status = .idle; immediate.speedBytesPerSecond = 0
         downloadStates[option.id] = immediate
         if currentOption?.id == option.id {
+            pauseRequested = false
+            parallelTask?.cancel()
+            parallelTask = nil
             currentTask?.cancel()
             currentTask = nil
             currentOption = nil
@@ -427,6 +474,7 @@ final class ModelManager: NSObject, ObservableObject {
         }
         for file in option.files {
             resumeDataByFile[file.fileName] = nil
+            ParallelDownloader.removeParts(destination: localURL(for: file))
             if !isFileDownloaded(file) {
                 try? FileManager.default.removeItem(at: localURL(for: file))
             }
@@ -438,6 +486,7 @@ final class ModelManager: NSObject, ObservableObject {
         if currentOption?.id == option.id { cancelDownload(option) }
         for file in option.files {
             try? FileManager.default.removeItem(at: localURL(for: file))
+            ParallelDownloader.removeParts(destination: localURL(for: file))
             resumeDataByFile[file.fileName] = nil
         }
         statusText = "已删除 \(option.name)"
