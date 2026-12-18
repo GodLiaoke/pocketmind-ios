@@ -18,6 +18,9 @@ final class ChatViewModel: ObservableObject {
     @Published var input: String = ""
     @Published var pendingAttachment: PendingAttachment?
     @Published var isGenerating = false
+    @Published var webSearchEnabled: Bool { didSet { UserDefaults.standard.set(webSearchEnabled, forKey: "webSearchEnabled") } }
+    @Published var isSearchingWeb = false
+    private var pendingSearchContext = ""
     private var engineBusy = false // 仅本地引擎真正生成时为 true，与界面 isGenerating 分开，避免远程调用本机服务时自判忙碌
     @Published var isLoadingModel = false
     @Published var errorMessage: String?
@@ -74,6 +77,7 @@ final class ChatViewModel: ObservableObject {
         let savedMaxTokens = UserDefaults.standard.double(forKey: "maxTokens")
         maxTokens = savedMaxTokens == 0 ? 1024 : savedMaxTokens
         keepModelResident = UserDefaults.standard.object(forKey: "keepModelResident") as? Bool ?? true
+        webSearchEnabled = UserDefaults.standard.bool(forKey: "webSearchEnabled")
         selectedPersonaID = UserDefaults.standard.string(forKey: "selectedPersonaID") ?? ModelPersona.all[0].id
         if let raw = UserDefaults.standard.string(forKey: "selectedRemoteProfileID") {
             selectedRemoteProfileID = UUID(uuidString: raw)
@@ -322,6 +326,13 @@ final class ChatViewModel: ObservableObject {
 
         generationTask = Task {
             do {
+                pendingSearchContext = ""
+                if webSearchEnabled && !displayText.isEmpty {
+                    isSearchingWeb = true
+                    let results = await WebSearch.search(displayText)
+                    pendingSearchContext = WebSearch.contextText(query: displayText, results: results)
+                    isSearchingWeb = false
+                }
                 if mode == .local {
                     try await generateLocal(sessionID: sessionID, assistantID: assistantID)
                 } else {
@@ -341,6 +352,8 @@ final class ChatViewModel: ObservableObject {
                 }
             }
             isGenerating = false
+            isSearchingWeb = false
+            pendingSearchContext = ""
             isLoadingModel = false
             sortSessions()
             saveSessions()
@@ -350,6 +363,10 @@ final class ChatViewModel: ObservableObject {
     func stop() {
         engine?.cancel()
         generationTask?.cancel()
+    }
+
+    private var effectiveSystemPrompt: String {
+        pendingSearchContext.isEmpty ? systemPrompt : systemPrompt + "\n\n" + pendingSearchContext
     }
 
     private func defaultPrompt(for attachment: ChatAttachment?) -> String {
@@ -372,7 +389,7 @@ final class ChatViewModel: ObservableObject {
         let engine = try await prepareEngine(modelURL: modelURL, mmprojURL: mmprojURL)
         guard let session = sessions.first(where: { $0.id == sessionID }) else { return }
         let history = Array(session.messages.dropLast().suffix(12))
-        var promptMessages = [LlamaChatMessage(role: "system", content: systemPrompt)]
+        var promptMessages = [LlamaChatMessage(role: "system", content: effectiveSystemPrompt)]
         promptMessages += history.map { message in
             LlamaChatMessage(role: message.role.rawValue, content: promptContent(for: message))
         }
@@ -409,7 +426,7 @@ final class ChatViewModel: ObservableObject {
         }
         guard let session = sessions.first(where: { $0.id == sessionID }) else { return }
         let history = Array(session.messages.dropLast().suffix(20))
-        var remoteMessages = [RemoteChatMessage(role: "system", content: systemPrompt, imageData: nil)]
+        var remoteMessages = [RemoteChatMessage(role: "system", content: effectiveSystemPrompt, imageData: nil)]
         remoteMessages += history.map { message in
             var imageData: Data?
             if message.attachment?.kind == .image, let attachment = message.attachment {

@@ -12,6 +12,7 @@ struct ModelFile: Identifiable, Hashable {
 
 struct ModelOption: Identifiable, Hashable {
     enum Category: String, CaseIterable {
+        case latest = "最新"
         case recommended = "推荐"
         case vision = "多模态"
         case text = "文本"
@@ -60,7 +61,48 @@ struct ModelOption: Identifiable, Hashable {
         )
     }
 
-    static let all: [ModelOption] = [
+        static let all: [ModelOption] = [
+        // MARK: 最新模型（2026 年新发布）
+        ModelOption(id: "minicpm5-2b-q4", name: "MiniCPM5 2B", detail: "2026.09 面壁新一代 · 中文/代码/工具调用强，端侧首选", category: .latest,
+            files: [ms("openbmb/MiniCPM5-2B-GGUF", "MiniCPM5-2B-Q4_K_M.gguf", 1_561_318_368)],
+            vision: false, memoryNote: "8GB 流畅", tags: ["最新", "推荐", "中文", "国内源"]),
+        ModelOption(id: "minicpm-v47-1b-q4", name: "MiniCPM-V 4.7 1B", detail: "2026.10 最新多模态 · 图片/OCR/视频理解，体积小", category: .latest,
+            files: [ms("openbmb/MiniCPM-V-4.7-1B-gguf", "MiniCPM-V-4_7-1B-Q4_K_M.gguf", 672_003_680),
+                    ms("openbmb/MiniCPM-V-4.7-1B-gguf", "mmproj-model-f16.gguf", 1_110_117_984, localName: "mmproj-MiniCPM-V-4_7-1B-f16.gguf")],
+            vision: true, memoryNote: "8GB 流畅", tags: ["最新", "推荐", "图片分析", "OCR", "国内源"]),
+        ModelOption(id: "qwen35-4b-q4", name: "Qwen3.5 4B", detail: "2026 通义新一代多模态 · 中文/代码/图片全能，质量优先", category: .latest,
+            files: [mirror("ggml-org/Qwen3.5-4B-GGUF", "Qwen3.5-4B-Q4_K_M.gguf", 3_032_091_584),
+                    mirror("ggml-org/Qwen3.5-4B-GGUF", "mmproj-Qwen3.5-4B-Q8_0.gguf", 366_894_560)],
+            vision: true, memoryNote: "8GB 可运行", tags: ["最新", "推荐", "图片分析", "中文", "国内镜像"]),
+        ModelOption(id: "qwen35-2b-q4", name: "Qwen3.5 2B", detail: "2026 通义新一代多模态 · 速度与质量均衡", category: .latest,
+            files: [mirror("unsloth/Qwen3.5-2B-GGUF", "Qwen3.5-2B-Q4_K_M.gguf", 1_280_835_840),
+                    mirror("unsloth/Qwen3.5-2B-GGUF", "mmproj-F16.gguf", 668_227_264, localName: "mmproj-Qwen3.5-2B-F16.gguf")],
+            vision: true, memoryNote: "8GB 流畅", tags: ["最新", "图片分析", "中文", "国内镜像"]),
+        ModelOption(id: "qwen35-0.8b-q8", name: "Qwen3.5 0.8B", detail: "2026 超轻量多模态 · 下载快、耗电低还能看图", category: .latest,
+            files: [mirror("ggml-org/Qwen3.5-0.8B-GGUF", "Qwen3.5-0.8B-Q8_0.gguf", 833_590_240),
+                    mirror("ggml-org/Qwen3.5-0.8B-GGUF", "mmproj-Qwen3.5-0.8B-Q8_0.gguf", 115_923_616)],
+            vision: true, memoryNote: "极速", tags: ["最新", "轻量", "图片分析", "国内镜像"]),
+        ModelOption(id: "gemma4-e2b-q4", name: "Gemma 4 E2B", detail: "2026 Google 端侧新模型 · 多模态、多语言，手机优化", category: .latest,
+            files: [mirror("ggml-org/gemma-4-E2B-it-GGUF", "gemma-4-E2B-it-Q4_0.gguf", 2_841_481_184),
+                    mirror("ggml-org/gemma-4-E2B-it-GGUF", "mmproj-gemma-4-E2B-it-Q8_0.gguf", 557_368_096)],
+            vision: true, memoryNote: "8GB 可运行", tags: ["最新", "图片分析", "多语言", "国内镜像"]),
+        ModelOption(id: "gemma4-e4b-q4", name: "Gemma 4 E4B", detail: "2026 Google 端侧大杯 · 多模态质量更高，内存压力大", category: .latest,
+            files: [mirror("ggml-org/gemma-4-E4B-it-GGUF", "gemma-4-E4B-it-Q4_0.gguf", 4_590_807_392),
+                    mirror("ggml-org/gemma-4-E4B-it-GGUF", "mmproj-gemma-4-E4B-it-Q8_0.gguf", 559_874_848)],
+            vision: true, memoryNote: "8GB 压力大", tags: ["最新", "图片分析", "实验", "国内镜像"]),
+        ModelOption(id: "lfm3-1.7b-q4", name: "LFM3 1.7B", detail: "2026.10 Liquid AI · 极速端侧架构，低延迟低发热", category: .latest,
+            files: [ms("LiquidAI/LFM3-1.7B-GGUF", "LFM3-1.7B-Q4_K_M.gguf", 1_099_627_808)],
+            vision: false, memoryNote: "非常流畅", tags: ["最新", "快速", "国内源"]),
+        ModelOption(id: "minicpm5-1b-q4", name: "MiniCPM5 1B", detail: "2026 面壁轻量版 · 小体积中文对话与摘要", category: .latest,
+            files: [ms("openbmb/MiniCPM5-1B-GGUF", "MiniCPM5-1B-Q4_K_M.gguf", 688_065_920)],
+            vision: false, memoryNote: "极速", tags: ["最新", "轻量", "中文", "国内源"]),
+        ModelOption(id: "k2-horizon-3.7b-q4", name: "K2-Horizon 3.7B", detail: "2026.09 新架构 · 长上下文推理与代码", category: .latest,
+            files: [mirror("IFM/K2-Horizon-3.7B-GGUF", "K2-Horizon-4B-Q4_K_M.gguf", 3_156_598_144)],
+            vision: false, memoryNote: "8GB 可运行", tags: ["最新", "推理", "国内镜像"]),
+        ModelOption(id: "ministral3-3b-q4", name: "Ministral 3 3B", detail: "Mistral 2512 多模态 · 图片理解与多语言", category: .latest,
+            files: [mirror("mistralai/Ministral-3-3B-Instruct-2512-GGUF", "Ministral-3-3B-Instruct-2512-Q4_K_M.gguf", 2_147_023_008),
+                    mirror("mistralai/Ministral-3-3B-Instruct-2512-GGUF", "Ministral-3-3B-Instruct-2512-BF16-mmproj.gguf", 841_501_856, localName: "mmproj-Ministral-3-3B-BF16.gguf")],
+            vision: true, memoryNote: "8GB 可运行", tags: ["最新", "图片分析", "多语言", "国内镜像"]),
         // MARK: 多模态
         ModelOption(id: "qwen3-vl-2b-q4", name: "Qwen3-VL 2B", detail: "多模态新首选 · 图片/截图/文档理解，体积小速度快", category: .vision,
             files: [ms("Qwen/Qwen3-VL-2B-Instruct-GGUF", "Qwen3VL-2B-Instruct-Q4_K_M.gguf", 1_107_409_952),

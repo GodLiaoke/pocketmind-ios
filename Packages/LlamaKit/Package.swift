@@ -12,8 +12,8 @@ let package = Package(
         // Pinned intentionally: update URL + checksum together when upgrading.
         .binaryTarget(
             name: "llama",
-            url: "https://github.com/ggml-org/llama.cpp/releases/download/b11887/llama-b11887-xcframework.zip",
-            checksum: "85aa7c9195918470c2de8dadf432bd8d01f5f7de2a4e65c1014491880ce673b6"
+            url: "https://github.com/ggml-org/llama.cpp/releases/download/b13435/llama-b13435-xcframework.zip",
+            checksum: "40214ecb637b019a29fb546d20417989f5a239b3fdfdb4c670238024acffdcd0"
         ),
         .target(
             name: "LlamaKit",

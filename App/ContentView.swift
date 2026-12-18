@@ -57,17 +57,9 @@ private struct ChatView: View {
                 if viewModel.currentMode == .local && viewModel.modelManager.activeModelURL == nil {
                     setupBanner(
                         title: "还没有本地模型",
-                        detail: "去模型页下载 Qwen2.5-VL，多模态可分析图片",
+                        detail: "去模型页下载最新 MiniCPM5 / Qwen3.5，多模态可分析图片",
                         actionTitle: "下载模型",
                         action: openModels
-                    )
-                }
-                if viewModel.currentMode == .remote {
-                    setupBanner(
-                        title: viewModel.selectedRemoteProfile?.name ?? "远程对话",
-                        detail: viewModel.selectedRemoteProfile.map { "\($0.model) · \($0.baseURL)" } ?? "尚未配置",
-                        actionTitle: "管理",
-                        action: openRemote
                     )
                 }
                 messageList
@@ -134,14 +126,14 @@ private struct ChatView: View {
                 } label: {
                     Image(systemName: "sidebar.left")
                         .font(.system(size: 17, weight: .semibold))
-                        .frame(width: 44, height: 44)
+                        .frame(width: 40, height: 40)
                 }
                 .buttonStyle(.glass)
                 .accessibilityLabel("会话列表")
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(viewModel.currentSession?.title ?? "口袋AI")
-                        .font(.system(size: 19, weight: .bold, design: .rounded))
+                        .font(.system(size: 17, weight: .bold, design: .rounded))
                         .foregroundStyle(TW.zinc900)
                         .lineLimit(1)
                     Text(statusLine)
@@ -166,7 +158,7 @@ private struct ChatView: View {
                 } label: {
                     Image(systemName: "square.and.pencil")
                         .font(.system(size: 17, weight: .semibold))
-                        .frame(width: 44, height: 44)
+                        .frame(width: 40, height: 40)
                 }
                 .buttonStyle(.glass)
                 .accessibilityLabel("新建对话")
@@ -178,6 +170,7 @@ private struct ChatView: View {
     }
 
     private var statusLine: String {
+        if viewModel.isSearchingWeb { return "正在联网搜索最新资料…" }
         if viewModel.isLoadingModel { return "正在加载模型到 Metal…" }
         if viewModel.isGenerating {
             return viewModel.currentMode == .local ? "本地推理中" : "远程生成中"
@@ -254,6 +247,7 @@ private struct ChatView: View {
                 .padding(.vertical, TW.space4)
             }
             .scrollDismissesKeyboard(.interactively)
+            .simultaneousGesture(TapGesture().onEnded { inputFocused = false })
             .onChange(of: viewModel.messages) { _, _ in
                 withAnimation(.easeOut(duration: 0.25)) {
                     proxy.scrollTo("bottom", anchor: .bottom)
@@ -321,12 +315,12 @@ private struct ChatView: View {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
-                    .frame(width: 44, height: 44)
+                    .frame(width: 40, height: 40)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             } else {
                 Image(systemName: attachment.kind == .text ? "doc.text.fill" : "paperclip")
                     .foregroundStyle(TW.sky600)
-                    .frame(width: 44, height: 44)
+                    .frame(width: 40, height: 40)
                     .background(TW.sky50, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             VStack(alignment: .leading, spacing: 2) {
@@ -354,6 +348,37 @@ private struct ChatView: View {
     }
 
     private var composer: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Button {
+                    viewModel.webSearchEnabled.toggle()
+                } label: {
+                    Label(viewModel.webSearchEnabled ? "联网搜索开" : "联网搜索", systemImage: "globe")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(viewModel.webSearchEnabled ? TW.sky600 : TW.zinc100, in: Capsule())
+                        .foregroundStyle(viewModel.webSearchEnabled ? Color.white : TW.zinc600)
+                }
+                .buttonStyle(.plain)
+                if viewModel.isSearchingWeb {
+                    ProgressView().controlSize(.small)
+                    Text("搜索中…").font(.caption).foregroundStyle(TW.zinc500)
+                }
+                Spacer()
+                if inputFocused {
+                    Button {
+                        inputFocused = false
+                    } label: {
+                        Label("收起键盘", systemImage: "keyboard.chevron.compact.down")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(TW.zinc100, in: Capsule())
+                            .foregroundStyle(TW.zinc600)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, TW.space4)
         GlassEffectContainer(spacing: 12) {
             HStack(alignment: .bottom, spacing: TW.space2) {
                 Menu {
@@ -370,7 +395,7 @@ private struct ChatView: View {
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 19, weight: .bold))
-                        .frame(width: 46, height: 50)
+                        .frame(width: 42, height: 44)
                 }
                 .buttonStyle(.glass)
                 .accessibilityLabel("添加附件")
@@ -381,7 +406,7 @@ private struct ChatView: View {
                     .lineLimit(1...5)
                     .focused($inputFocused)
                     .padding(.horizontal, TW.space4)
-                    .padding(.vertical, 13)
+                    .padding(.vertical, 11)
                     .liquidGlass(cornerRadius: 26)
 
                 if viewModel.isGenerating {
@@ -390,18 +415,19 @@ private struct ChatView: View {
                     } label: {
                         Image(systemName: "stop.fill")
                             .font(.system(size: 17, weight: .bold))
-                            .frame(width: 50, height: 50)
+                            .frame(width: 44, height: 44)
                     }
                     .buttonStyle(.glassProminent)
                     .tint(TW.rose500)
                     .accessibilityLabel("停止生成")
                 } else {
                     Button {
+                        inputFocused = false
                         viewModel.send()
                     } label: {
                         Image(systemName: "arrow.up")
                             .font(.system(size: 19, weight: .bold))
-                            .frame(width: 50, height: 50)
+                            .frame(width: 44, height: 44)
                     }
                     .buttonStyle(.glassProminent)
                     .tint(TW.sky600)
@@ -410,8 +436,9 @@ private struct ChatView: View {
                 }
             }
             .padding(.horizontal, TW.space4)
-            .padding(.top, TW.space2)
-            .padding(.bottom, TW.space3)
+            .padding(.top, 2)
+            .padding(.bottom, TW.space2)
+        }
         }
     }
 }
@@ -624,7 +651,7 @@ private struct MessageBubble: View {
             }
         }
         .padding(.horizontal, TW.space4)
-        .padding(.vertical, 13)
+        .padding(.vertical, 11)
         .background(
             message.role == .user ? TW.sky600 : TW.white,
             in: RoundedRectangle(cornerRadius: TW.radius2Xl, style: .continuous)

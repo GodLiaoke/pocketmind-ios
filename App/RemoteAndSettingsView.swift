@@ -366,6 +366,11 @@ struct SettingsView: View {
                 }
 
 
+                Section("联网搜索") {
+                    Toggle("发送前联网搜索", isOn: $viewModel.webSearchEnabled)
+                    Text("开启后，每条消息会先用 DuckDuckGo/Bing 搜索最新资料（免 Key），把结果和来源一起给模型，本地和远程对话都适用。聊天页输入框上方也可快速开关。")
+                        .font(.caption).foregroundStyle(TW.zinc500)
+                }
                 Section("模型人设") {
                     ForEach(ModelPersona.all) { persona in
                         Button { viewModel.applyPersona(persona) } label: {

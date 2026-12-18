@@ -8,7 +8,7 @@ struct ModelLibraryView: View {
         self.viewModel = viewModel
         self.modelManager = viewModel.modelManager
     }
-    @State private var selectedCategory: ModelOption.Category = .recommended
+    @State private var selectedCategory: ModelOption.Category = .latest
     @State private var searchText = ""
     @State private var showingImporter = false
 
@@ -16,6 +16,8 @@ struct ModelLibraryView: View {
         ModelOption.all.filter { option in
             let categoryMatches: Bool
             switch selectedCategory {
+            case .latest:
+                categoryMatches = option.category == .latest
             case .recommended:
                 categoryMatches = option.tags.contains("推荐") || option.category == .recommended
             case .vision:
