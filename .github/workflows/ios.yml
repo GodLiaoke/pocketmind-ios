@@ -76,9 +76,16 @@ jobs:
           test -s build/Payload/PocketMind.app/Assets.car
           ls -lh build/Payload/PocketMind.app/Assets.car
           find build/Payload -maxdepth 3 -print
-          ditto -c -k --sequesterRsrc --keepParent build/Payload build/PocketMind-unsigned.ipa
+          # Standard zip packaging: ditto --sequesterRsrc embeds __MACOSX
+          # resource-fork entries that some resign tools reject as a bad IPA.
+          xattr -cr build/Payload || true
+          find build/Payload -name '.DS_Store' -delete
+          (cd build && zip -r -X -q PocketMind-unsigned.ipa Payload)
           ls -lh build/PocketMind-unsigned.ipa
+          unzip -t build/PocketMind-unsigned.ipa | tail -2
+          if unzip -l build/PocketMind-unsigned.ipa | grep -q '__MACOSX'; then echo '__MACOSX entries found'; exit 1; fi
           unzip -l build/PocketMind-unsigned.ipa | head -80
+          shasum -a 256 build/PocketMind-unsigned.ipa
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4

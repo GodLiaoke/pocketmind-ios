@@ -29,15 +29,20 @@ struct ContentView: View {
         .tint(TW.sky600)
         .overlay {
             if showSplash {
-                SplashView()
+                SplashView(viewModel: viewModel)
                     .transition(.opacity)
                     .zIndex(10)
             }
         }
-        .onAppear {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.1) {
-                withAnimation(.easeInOut(duration: 0.45)) { showSplash = false }
+        .task {
+            // 开场动画期间预加载模型：至少展示 2.4 秒动画，
+            // 模型加载中则等它就绪（最长等 10 秒，避免卡死在开屏）。
+            let start = Date()
+            while Date().timeIntervalSince(start) < 2.4
+                    || (viewModel.isLoadingModel && Date().timeIntervalSince(start) < 10) {
+                try? await Task.sleep(nanoseconds: 150_000_000)
             }
+            withAnimation(.easeInOut(duration: 0.5)) { showSplash = false }
         }
         .alert("出错了", isPresented: Binding(
             get: { viewModel.errorMessage != nil },
