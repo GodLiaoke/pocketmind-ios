@@ -10,6 +10,7 @@ enum RemoteClientError: LocalizedError {
     case invalidURL
     case http(Int, String)
     case invalidResponse
+    case cannotParse(String)
 
     var errorDescription: String? {
         switch self {
@@ -19,6 +20,8 @@ enum RemoteClientError: LocalizedError {
             return "远程服务返回 \(code)：\(body.prefix(300))"
         case .invalidResponse:
             return "远程服务返回了无法识别的数据。"
+        case .cannotParse(let url):
+            return "无法解析远程服务响应（cannot parse response）。常见原因：Base URL 的 http/https 写反了、端口不对，或该地址不是 OpenAI 兼容接口。请检查：\(url)"
         }
     }
 }
@@ -54,6 +57,9 @@ struct RemoteClient {
         guard let http = response as? HTTPURLResponse else { throw RemoteClientError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
             throw RemoteClientError.http(http.statusCode, String(decoding: data, as: UTF8.self))
+        }
+        if let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+            return Array(Set(list.compactMap { ($0["id"] as? String) ?? ($0["name"] as? String) ?? ($0["model"] as? String) })).sorted()
         }
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw RemoteClientError.invalidResponse
@@ -124,12 +130,19 @@ struct RemoteClient {
         request.httpMethod = "POST"
         request.timeoutInterval = 300
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         if !apiKey.isEmpty {
             request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        let bytes: URLSession.AsyncBytes
+        let response: URLResponse
+        do {
+            (bytes, response) = try await URLSession.shared.bytes(for: request)
+        } catch let error as URLError where error.code == .cannotParseResponse {
+            throw RemoteClientError.cannotParse(normalizedBaseURL)
+        }
         guard let http = response as? HTTPURLResponse else { throw RemoteClientError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
             var data = Data()
@@ -141,21 +154,39 @@ struct RemoteClient {
         }
 
         var fullText = ""
-        for try await line in bytes.lines {
-            try Task.checkCancellation()
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard trimmed.hasPrefix("data:") else { continue }
-            let payload = trimmed.dropFirst(5).trimmingCharacters(in: .whitespaces)
-            if payload == "[DONE]" { break }
-            guard let data = payload.data(using: .utf8),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let choices = json["choices"] as? [[String: Any]],
-                  let first = choices.first else { continue }
-            let delta = (first["delta"] as? [String: Any]) ?? (first["message"] as? [String: Any]) ?? [:]
-            if let content = delta["content"] as? String, !content.isEmpty {
-                fullText += content
-                onChunk(content)
+        var rawPreview = ""
+        do {
+            for try await line in bytes.lines {
+                try Task.checkCancellation()
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.isEmpty { continue }
+                if rawPreview.count < 500 { rawPreview += trimmed + "\n" }
+                // 兼容 SSE(data:)、NDJSON(每行 JSON) 和普通 JSON 响应。
+                let payload = trimmed.hasPrefix("data:")
+                    ? String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+                    : trimmed
+                if payload == "[DONE]" { break }
+                guard let data = payload.data(using: .utf8),
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                if let error = json["error"] as? [String: Any], let message = error["message"] as? String {
+                    throw RemoteClientError.http(200, message)
+                }
+                var content: String?
+                if let choices = json["choices"] as? [[String: Any]], let first = choices.first {
+                    let delta = (first["delta"] as? [String: Any]) ?? (first["message"] as? [String: Any]) ?? [:]
+                    content = (delta["content"] as? String) ?? (first["text"] as? String)
+                }
+                if content == nil { content = (json["content"] as? String) ?? (json["response"] as? String) }
+                if let content, !content.isEmpty {
+                    fullText += content
+                    onChunk(content)
+                }
             }
+        } catch let error as URLError where error.code == .cannotParseResponse {
+            throw RemoteClientError.cannotParse(normalizedBaseURL)
+        }
+        if fullText.isEmpty {
+            throw RemoteClientError.http(200, "远程服务没有返回可识别的回复。原始响应预览：\(rawPreview.prefix(300))")
         }
         return fullText
     }

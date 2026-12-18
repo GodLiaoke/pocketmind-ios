@@ -329,6 +329,7 @@ final class LocalAPIServer: ObservableObject {
             sendJSON(connection, status: 503, object: ["error": ["message": "本地模型服务尚未就绪"]])
             return
         }
+        var streamingStarted = false
         do {
             let parsed = try Self.parseChatRequest(request.body)
             let promptTokens = parsed.messages.reduce(0) { $0 + Self.estimateTokens($1.content) + ($1.imageData == nil ? 0 : 256) }
@@ -338,19 +339,18 @@ final class LocalAPIServer: ObservableObject {
                 return
             }
             if parsed.stream {
+                streamingStarted = true
                 sendStreamHeaders(connection)
                 let model = modelNameProvider?() ?? parsed.model
                 let id = "chatcmpl-\(UUID().uuidString.lowercased())"
-                sendChunk(connection, Self.sseChunk(id: id, model: model, content: "", role: "assistant"))
-                let full = try await handler(parsed) { [weak self] chunk in
-                    Task { @MainActor in
-                        self?.sendChunk(connection, Self.sseChunk(id: id, model: model, content: chunk, role: nil))
-                    }
+                Self.sendChunk(connection, Self.sseChunk(id: id, model: model, content: "", role: "assistant"))
+                let full = try await handler(parsed) { chunk in
+                    Self.sendChunk(connection, Self.sseChunk(id: id, model: model, content: chunk, role: nil))
                 }
                 let completionTokens = Self.estimateTokens(full)
                 recordUsage(key: authorizedKey, promptTokens: promptTokens, completionTokens: completionTokens, model: parsed.model, started: started)
-                sendChunk(connection, Self.sseChunk(id: id, model: model, content: "", role: nil, finish: "stop"))
-                sendChunk(connection, "data: [DONE]\n\n")
+                Self.sendChunk(connection, Self.sseChunk(id: id, model: model, content: "", role: nil, finish: "stop"))
+                Self.sendChunk(connection, "data: [DONE]\n\n")
                 sendRaw(connection, "0\r\n\r\n", close: true)
             } else {
                 let reply = try await handler(parsed) { _ in }
@@ -376,7 +376,16 @@ final class LocalAPIServer: ObservableObject {
             }
         } catch {
             appendLog(LocalAPILogEntry(method: "POST", path: "/v1/chat/completions", status: 500, keyName: authorizedKey?.name ?? "免密", durationSeconds: Date().timeIntervalSince(started), message: error.localizedDescription))
-            sendJSON(connection, status: 500, object: ["error": ["message": error.localizedDescription]])
+            if streamingStarted {
+                // 已发出 SSE 头后不能再发第二个 HTTP 响应，否则客户端报 cannot parse response。
+                let object: [String: Any] = ["error": ["message": error.localizedDescription, "type": "server_error"]]
+                let data = (try? JSONSerialization.data(withJSONObject: object)) ?? Data()
+                Self.sendChunk(connection, "data: \(String(decoding: data, as: UTF8.self))\n\n")
+                Self.sendChunk(connection, "data: [DONE]\n\n")
+                sendRaw(connection, "0\r\n\r\n", close: true)
+            } else {
+                sendJSON(connection, status: 500, object: ["error": ["message": error.localizedDescription]])
+            }
         }
     }
 
@@ -458,7 +467,7 @@ final class LocalAPIServer: ObservableObject {
         connection.send(content: Data(header.utf8), completion: .contentProcessed { _ in })
     }
 
-    private func sendChunk(_ connection: NWConnection, _ text: String) {
+    private nonisolated static func sendChunk(_ connection: NWConnection, _ text: String) {
         let body = Data(text.utf8)
         var data = Data(String(body.count, radix: 16).utf8)
         data.append(Data("\r\n".utf8)); data.append(body); data.append(Data("\r\n".utf8))
@@ -475,7 +484,7 @@ final class LocalAPIServer: ObservableObject {
         switch status {
         case 200: return "OK"; case 204: return "No Content"; case 401: return "Unauthorized"
         case 404: return "Not Found"; case 413: return "Payload Too Large"; case 500: return "Internal Server Error"
-        case 503: return "Service Unavailable"; default: return "OK"
+        case 429: return "Too Many Requests"; case 503: return "Service Unavailable"; default: return "OK"
         }
     }
 }
