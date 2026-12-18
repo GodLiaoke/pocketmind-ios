@@ -5,7 +5,7 @@ import Foundation
 /// 暂停/断网/App 重启后，已下载分片保留，再次下载从各分片已有字节处续传；
 /// 全部完成后按序合并为目标文件。源不支持 Range 时自动退回单连接。
 enum ParallelDownloader {
-    static let threadCount = 4
+    static let threadCount = 12 // 12 线程并行分片，断点续传
 
     final class ProgressBox: @unchecked Sendable {
         private let lock = NSLock()
@@ -76,7 +76,7 @@ enum ParallelDownloader {
         totalSize: Int64,
         onProgress: @escaping @Sendable (Int64) -> Void
     ) async throws {
-        let chunks = totalSize > 64 * 1024 * 1024 ? threadCount : 1
+        let chunks = totalSize > 256 * 1024 * 1024 ? threadCount : (totalSize > 32 * 1024 * 1024 ? 8 : 1)
         let chunkSize = (totalSize + Int64(chunks) - 1) / Int64(chunks)
         var initial: [Int64] = []
         for i in 0..<chunks {

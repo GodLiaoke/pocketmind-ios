@@ -369,7 +369,7 @@ public final class LlamaEngine: @unchecked Sendable {
         let ok = loaded.withUnsafeMutableBufferPointer { buffer in
             llama_state_seq_load_file(context, urls.state.path, 0, buffer.baseAddress, buffer.count, &loadedCount)
         }
-        guard ok, loadedCount == saved.count else {
+        guard ok != 0, loadedCount == saved.count else {
             llama_memory_clear(llama_get_memory(context), true)
             return 0
         }
@@ -384,7 +384,7 @@ public final class LlamaEngine: @unchecked Sendable {
         let ok = tokens.withUnsafeBufferPointer { buffer in
             llama_state_seq_save_file(context, urls.state.path, 0, buffer.baseAddress, buffer.count)
         }
-        if ok, let data = try? JSONEncoder().encode(tokens) {
+        if ok != 0, let data = try? JSONEncoder().encode(tokens) {
             try? data.write(to: urls.tokens, options: .atomic)
         }
     }
