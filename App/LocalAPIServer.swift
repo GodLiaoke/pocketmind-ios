@@ -29,6 +29,40 @@ enum LocalAPIError: LocalizedError {
     }
 }
 
+struct LocalAPIKeyEntry: Identifiable, Codable, Equatable {
+    var id: UUID = UUID()
+    var name: String
+    var key: String
+    var quotaTokens: Int = 0 // 0 = 不限额
+    var usedTokens: Int = 0
+    var isEnabled: Bool = true
+    var remainingTokens: Int? { quotaTokens > 0 ? max(0, quotaTokens - usedTokens) : nil }
+}
+
+struct LocalAPILogEntry: Identifiable, Equatable {
+    var id: UUID = UUID()
+    var date: Date = Date()
+    var method: String
+    var path: String
+    var status: Int
+    var model: String = ""
+    var keyName: String = ""
+    var promptTokens: Int = 0
+    var completionTokens: Int = 0
+    var durationSeconds: Double = 0
+    var message: String = ""
+    var summary: String {
+        let time = DateFormatter.localizedString(from: date, dateStyle: .none, timeStyle: .medium)
+        var parts = ["[\(time)] \(method) \(path) -> \(status)"]
+        if !model.isEmpty { parts.append("model=\(model)") }
+        if !keyName.isEmpty { parts.append("key=\(keyName)") }
+        if promptTokens + completionTokens > 0 { parts.append("tokens=\(promptTokens)+\(completionTokens)") }
+        parts.append(String(format: "%.2fs", durationSeconds))
+        if !message.isEmpty { parts.append(message) }
+        return parts.joined(separator: " · ")
+    }
+}
+
 /// 局域网 OpenAI 兼容服务：手机常驻加载模型后，同一 Wi-Fi 下的电脑/平板/手机
 /// 可通过 http://<iPhone局域网IP>:8080/v1 调用。
 @MainActor
@@ -42,19 +76,67 @@ final class LocalAPIServer: ObservableObject {
     @Published var port: Int {
         didSet { UserDefaults.standard.set(port, forKey: "localAPIPort") }
     }
-    @Published var apiKey: String {
-        didSet { UserDefaults.standard.set(apiKey, forKey: "localAPIKey") }
+    @Published var apiKeys: [LocalAPIKeyEntry] = [] {
+        didSet { saveAPIKeys() }
     }
+    @Published private(set) var logs: [LocalAPILogEntry] = []
+    @Published private(set) var totalPromptTokens = 0
+    @Published private(set) var totalCompletionTokens = 0
 
     var handler: Handler?
     var modelNameProvider: ModelNameProvider?
+    var modelNamesProvider: (@MainActor () -> [String])?
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "com.jing.pocketmind.local-api", qos: .userInitiated)
 
     init() {
         let savedPort = UserDefaults.standard.integer(forKey: "localAPIPort")
         port = savedPort == 0 ? 8080 : savedPort
-        apiKey = UserDefaults.standard.string(forKey: "localAPIKey") ?? ""
+        if let data = UserDefaults.standard.data(forKey: "localAPIKeys"),
+           let decoded = try? JSONDecoder().decode([LocalAPIKeyEntry].self, from: data) {
+            apiKeys = decoded
+        } else if let legacy = UserDefaults.standard.string(forKey: "localAPIKey"), !legacy.isEmpty {
+            apiKeys = [LocalAPIKeyEntry(name: "默认 Key", key: legacy)]
+        }
+    }
+
+    private func saveAPIKeys() {
+        if let data = try? JSONEncoder().encode(apiKeys) {
+            UserDefaults.standard.set(data, forKey: "localAPIKeys")
+        }
+    }
+
+    func addAPIKey(name: String = "新 Key", quotaTokens: Int = 0) {
+        apiKeys.append(LocalAPIKeyEntry(
+            name: name,
+            key: "sk-pocket-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
+            quotaTokens: max(0, quotaTokens)
+        ))
+    }
+
+    func updateAPIKey(_ entry: LocalAPIKeyEntry) {
+        if let index = apiKeys.firstIndex(where: { $0.id == entry.id }) { apiKeys[index] = entry }
+    }
+
+    func deleteAPIKey(_ entry: LocalAPIKeyEntry) {
+        apiKeys.removeAll(where: { $0.id == entry.id })
+    }
+
+    func clearLogs() { logs.removeAll() }
+
+    private func appendLog(_ entry: LocalAPILogEntry) {
+        logs.insert(entry, at: 0)
+        if logs.count > 200 { logs = Array(logs.prefix(200)) }
+    }
+
+    static func estimateTokens(_ text: String) -> Int {
+        var tokens = 0.0
+        for scalar in text.unicodeScalars {
+            if scalar.value >= 0x4E00 && scalar.value <= 0x9FFF { tokens += 1 }
+            else if scalar.properties.isWhitespace { tokens += 0.1 }
+            else { tokens += 0.28 }
+        }
+        return max(1, Int(tokens.rounded(.up)))
     }
 
     var lanAddresses: [String] {
@@ -86,8 +168,10 @@ final class LocalAPIServer: ObservableObject {
         return values
     }
 
-    func regenerateAPIKey() {
-        apiKey = "sk-pocket-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+    func regenerateAPIKey(for entry: LocalAPIKeyEntry) {
+        var copy = entry
+        copy.key = "sk-pocket-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        updateAPIKey(copy)
     }
 
     func start() {
@@ -198,46 +282,61 @@ final class LocalAPIServer: ObservableObject {
     }
 
     private func route(_ request: HTTPRequest, connection: NWConnection) async {
+        let started = Date()
         requestCount += 1
         let path = request.path.split(separator: "?").first.map(String.init) ?? request.path
         if request.method == "OPTIONS" {
             send(connection, status: 204, contentType: "text/plain", body: Data())
             return
         }
-        if !apiKey.isEmpty {
+        var authorizedKey: LocalAPIKeyEntry?
+        if !apiKeys.isEmpty {
             let auth = request.headers["authorization"] ?? ""
-            if auth != "Bearer \(apiKey)" {
-                sendJSON(connection, status: 401, object: ["error": ["message": "API Key 不正确", "type": "invalid_request_error"]])
+            let presented = auth.hasPrefix("Bearer ") ? String(auth.dropFirst(7)) : auth
+            authorizedKey = apiKeys.first(where: { $0.isEnabled && $0.key == presented })
+            if authorizedKey == nil {
+                appendLog(LocalAPILogEntry(method: request.method, path: path, status: 401, durationSeconds: Date().timeIntervalSince(started), message: "API Key 不正确或已停用"))
+                sendJSON(connection, status: 401, object: ["error": ["message": "API Key 不正确或已停用", "type": "invalid_request_error"]])
                 return
             }
         }
         switch (request.method, path) {
         case ("GET", "/"), ("GET", "/health"):
+            appendLog(LocalAPILogEntry(method: request.method, path: path, status: 200, model: modelNameProvider?() ?? "local", keyName: authorizedKey?.name ?? "免密", durationSeconds: Date().timeIntervalSince(started)))
             sendJSON(connection, status: 200, object: [
                 "status": "ok", "service": "口袋AI Local API",
                 "model": modelNameProvider?() ?? "local",
+                "models": modelNamesProvider?() ?? [],
                 "openai_base_url": "/v1"
             ])
         case ("GET", "/v1/models"):
-            let model = modelNameProvider?() ?? "local"
+            let models = modelNamesProvider?() ?? [modelNameProvider?() ?? "local"]
+            appendLog(LocalAPILogEntry(method: request.method, path: path, status: 200, keyName: authorizedKey?.name ?? "免密", durationSeconds: Date().timeIntervalSince(started), message: "返回 \(models.count) 个已下载模型"))
             sendJSON(connection, status: 200, object: [
                 "object": "list",
-                "data": [["id": model, "object": "model", "owned_by": "pocketmind"]]
+                "data": models.map { ["id": $0, "object": "model", "owned_by": "pocketmind"] }
             ])
         case ("POST", "/v1/chat/completions"):
-            await chat(request, connection: connection)
+            await chat(request, connection: connection, authorizedKey: authorizedKey, started: started)
         default:
+            appendLog(LocalAPILogEntry(method: request.method, path: path, status: 404, keyName: authorizedKey?.name ?? "免密", durationSeconds: Date().timeIntervalSince(started)))
             sendJSON(connection, status: 404, object: ["error": ["message": "未找到接口 \(path)"]])
         }
     }
 
-    private func chat(_ request: HTTPRequest, connection: NWConnection) async {
+    private func chat(_ request: HTTPRequest, connection: NWConnection, authorizedKey: LocalAPIKeyEntry?, started: Date) async {
         guard let handler else {
             sendJSON(connection, status: 503, object: ["error": ["message": "本地模型服务尚未就绪"]])
             return
         }
         do {
             let parsed = try Self.parseChatRequest(request.body)
+            let promptTokens = parsed.messages.reduce(0) { $0 + Self.estimateTokens($1.content) + ($1.imageData == nil ? 0 : 256) }
+            if let key = authorizedKey, key.quotaTokens > 0, key.usedTokens + promptTokens >= key.quotaTokens {
+                appendLog(LocalAPILogEntry(method: "POST", path: "/v1/chat/completions", status: 429, model: parsed.model, keyName: key.name, promptTokens: promptTokens, durationSeconds: Date().timeIntervalSince(started), message: "token 额度不足，剩余 \(key.remainingTokens ?? 0)"))
+                sendJSON(connection, status: 429, object: ["error": ["message": "API Key token 额度不足，剩余 \(key.remainingTokens ?? 0) tokens", "type": "insufficient_quota"]])
+                return
+            }
             if parsed.stream {
                 sendStreamHeaders(connection)
                 let model = modelNameProvider?() ?? parsed.model
@@ -248,13 +347,16 @@ final class LocalAPIServer: ObservableObject {
                         self?.sendChunk(connection, Self.sseChunk(id: id, model: model, content: chunk, role: nil))
                     }
                 }
-                _ = full
+                let completionTokens = Self.estimateTokens(full)
+                recordUsage(key: authorizedKey, promptTokens: promptTokens, completionTokens: completionTokens, model: parsed.model, started: started)
                 sendChunk(connection, Self.sseChunk(id: id, model: model, content: "", role: nil, finish: "stop"))
                 sendChunk(connection, "data: [DONE]\n\n")
                 sendRaw(connection, "0\r\n\r\n", close: true)
             } else {
                 let reply = try await handler(parsed) { _ in }
-                let model = modelNameProvider?() ?? parsed.model
+                let model = parsed.model
+                let completionTokens = Self.estimateTokens(reply)
+                recordUsage(key: authorizedKey, promptTokens: promptTokens, completionTokens: completionTokens, model: model, started: started)
                 sendJSON(connection, status: 200, object: [
                     "id": "chatcmpl-\(UUID().uuidString.lowercased())",
                     "object": "chat.completion",
@@ -264,12 +366,32 @@ final class LocalAPIServer: ObservableObject {
                         "index": 0,
                         "message": ["role": "assistant", "content": reply],
                         "finish_reason": "stop"
-                    ]]
+                    ]],
+                    "usage": [
+                        "prompt_tokens": promptTokens,
+                        "completion_tokens": completionTokens,
+                        "total_tokens": promptTokens + completionTokens
+                    ]
                 ])
             }
         } catch {
+            appendLog(LocalAPILogEntry(method: "POST", path: "/v1/chat/completions", status: 500, keyName: authorizedKey?.name ?? "免密", durationSeconds: Date().timeIntervalSince(started), message: error.localizedDescription))
             sendJSON(connection, status: 500, object: ["error": ["message": error.localizedDescription]])
         }
+    }
+
+    private func recordUsage(key: LocalAPIKeyEntry?, promptTokens: Int, completionTokens: Int, model: String, started: Date) {
+        totalPromptTokens += promptTokens
+        totalCompletionTokens += completionTokens
+        if let key, let index = apiKeys.firstIndex(where: { $0.id == key.id }) {
+            apiKeys[index].usedTokens += promptTokens + completionTokens
+        }
+        appendLog(LocalAPILogEntry(
+            method: "POST", path: "/v1/chat/completions", status: 200,
+            model: model, keyName: key?.name ?? "免密",
+            promptTokens: promptTokens, completionTokens: completionTokens,
+            durationSeconds: Date().timeIntervalSince(started)
+        ))
     }
 
     private nonisolated static func parseChatRequest(_ body: Data) throws -> LocalAPIChatRequest {

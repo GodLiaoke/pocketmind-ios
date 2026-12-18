@@ -60,6 +60,9 @@ struct RemoteProfile: Identifiable, Codable, Equatable {
         RemoteProfile(name: "DeepSeek", baseURL: "https://api.deepseek.com/v1", model: "deepseek-chat", preset: "deepseek"),
         RemoteProfile(name: "OpenAI", baseURL: "https://api.openai.com/v1", model: "gpt-4.1-mini", preset: "openai"),
         RemoteProfile(name: "OpenRouter", baseURL: "https://openrouter.ai/api/v1", model: "openai/gpt-4.1-mini", preset: "openrouter"),
+        RemoteProfile(name: "口袋AI 本机服务", baseURL: "http://127.0.0.1:8080/v1", model: "local", preset: "pocketmind"),
+        RemoteProfile(name: "Ollama 局域网", baseURL: "http://192.168.1.100:11434/v1", model: "qwen3:4b", preset: "ollama"),
+        RemoteProfile(name: "llama-server 局域网", baseURL: "http://192.168.1.100:8080/v1", model: "local", preset: "llama-server"),
         RemoteProfile(name: "DSH / 自定义网关", baseURL: "http://127.0.0.1:11434/v1", model: "qwen3:4b", preset: "custom")
     ]
 }

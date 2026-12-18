@@ -44,6 +44,10 @@ final class ChatViewModel: ObservableObject {
     }
     @Published private(set) var modelStatusText = "模型未加载"
     @Published private(set) var isModelResident = false
+    @Published var selectedPersonaID: String {
+        didSet { UserDefaults.standard.set(selectedPersonaID, forKey: "selectedPersonaID") }
+    }
+    var selectedPersona: ModelPersona { ModelPersona.all.first(where: { $0.id == selectedPersonaID }) ?? ModelPersona.all[0] }
     private var cancellables = Set<AnyCancellable>()
     private var engine: LlamaEngine?
     private var engineKey: String?
@@ -69,6 +73,7 @@ final class ChatViewModel: ObservableObject {
         let savedMaxTokens = UserDefaults.standard.double(forKey: "maxTokens")
         maxTokens = savedMaxTokens == 0 ? 1024 : savedMaxTokens
         keepModelResident = UserDefaults.standard.object(forKey: "keepModelResident") as? Bool ?? true
+        selectedPersonaID = UserDefaults.standard.string(forKey: "selectedPersonaID") ?? ModelPersona.all[0].id
         if let raw = UserDefaults.standard.string(forKey: "selectedRemoteProfileID") {
             selectedRemoteProfileID = UUID(uuidString: raw)
         }
@@ -78,7 +83,8 @@ final class ChatViewModel: ObservableObject {
         localAPIServer.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
-        localAPIServer.modelNameProvider = { [weak self] in self?.modelManager.activeModelDisplayName ?? "local" }
+        localAPIServer.modelNameProvider = { [weak self] in self?.modelManager.selectedOption.id ?? "local" }
+        localAPIServer.modelNamesProvider = { [weak self] in self?.modelManager.serviceModelIDs ?? [] }
         localAPIServer.handler = { [weak self] request, onChunk in
             guard let self else { throw LocalAPIError.noModel }
             return try await self.generateForLocalAPI(request, onChunk: onChunk)
@@ -214,6 +220,17 @@ final class ChatViewModel: ObservableObject {
 
     func testRemote(_ profile: RemoteProfile, apiKey: String) async throws -> String {
         try await RemoteClient(profile: profile, apiKey: apiKey).testConnection()
+    }
+
+    func fetchRemoteModels(_ profile: RemoteProfile, apiKey: String) async throws -> [String] {
+        try await RemoteClient(profile: profile, apiKey: apiKey).fetchModels()
+    }
+
+    func applyPersona(_ persona: ModelPersona) {
+        selectedPersonaID = persona.id
+        systemPrompt = persona.prompt
+        temperature = persona.temperature
+        maxTokens = persona.maxTokens
     }
 
     // MARK: - Attachments
@@ -514,10 +531,27 @@ final class ChatViewModel: ObservableObject {
         onChunk: @escaping @Sendable (String) -> Void
     ) async throws -> String {
         guard !isGenerating else { throw LocalAPIError.busy }
-        guard let modelURL = modelManager.activeModelURL else { throw LocalAPIError.noModel }
+        // 请求里的 model 可填已下载模型 ID/名称/文件名，自动切换到该模型提供服务。
+        let requestedOption = modelManager.option(forServiceModelID: request.model)
+        let modelURL: URL
+        let mmprojURL: URL?
+        let supportsVision: Bool
+        if let requestedOption {
+            let urls = modelManager.urls(for: requestedOption)
+            modelURL = urls.model
+            mmprojURL = requestedOption.vision ? urls.mmproj : nil
+            supportsVision = requestedOption.vision && urls.mmproj != nil
+        } else if request.model == "local" || request.model.isEmpty || request.model == modelManager.activeModelDisplayName {
+            guard let active = modelManager.activeModelURL else { throw LocalAPIError.noModel }
+            modelURL = active
+            mmprojURL = modelManager.activeMMProjURL
+            supportsVision = modelManager.activeSupportsVision
+        } else {
+            throw LocalAPIError.badRequest("模型 \(request.model) 未下载。可提供服务的模型：\(modelManager.serviceModelIDs.joined(separator: "、"))")
+        }
         isGenerating = true
         defer { isGenerating = false }
-        let engine = try await prepareEngine(modelURL: modelURL, mmprojURL: modelManager.activeMMProjURL)
+        let engine = try await prepareEngine(modelURL: modelURL, mmprojURL: mmprojURL)
         var imagePaths: [String] = []
         var temporaryImages: [URL] = []
         defer { temporaryImages.forEach { try? FileManager.default.removeItem(at: $0) } }
@@ -529,7 +563,7 @@ final class ChatViewModel: ObservableObject {
                 imagePaths = [url.path]
             }
         }
-        if !imagePaths.isEmpty && !modelManager.activeSupportsVision {
+        if !imagePaths.isEmpty && !supportsVision {
             throw LocalAPIError.badRequest("当前本地模型不支持图片，请在口袋AI中切换到多模态模型。")
         }
         let messages = request.messages.map { LlamaChatMessage(role: $0.role, content: $0.content) }

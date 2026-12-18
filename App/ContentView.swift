@@ -1,5 +1,6 @@
 import PhotosUI
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct ContentView: View {
@@ -592,10 +593,33 @@ private struct MessageBubble: View {
                         .font(.subheadline)
                         .foregroundStyle(TW.zinc500)
                 }
+            } else if message.role == .assistant {
+                VStack(alignment: .leading, spacing: TW.space3) {
+                    ForEach(CodeBlockParser.parse(message.content)) { segment in
+                        switch segment {
+                        case .text(_, let text):
+                            Text(text)
+                                .font(.body)
+                                .foregroundStyle(TW.zinc900)
+                                .textSelection(.enabled)
+                        case .code(let block):
+                            CodeBlockView(block: block)
+                        }
+                    }
+                    if !message.content.isEmpty && !isStreaming {
+                        Button {
+                            UIPasteboard.general.string = message.content
+                        } label: {
+                            Label("复制整条回复", systemImage: "doc.on.doc")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(TW.sky600)
+                    }
+                }
             } else {
                 Text(message.content)
                     .font(.body)
-                    .foregroundStyle(message.role == .user ? Color.white : TW.zinc900)
+                    .foregroundStyle(Color.white)
                     .textSelection(.enabled)
             }
         }

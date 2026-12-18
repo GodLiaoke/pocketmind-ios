@@ -245,6 +245,27 @@ final class ModelManager: NSObject, ObservableObject {
         return selectedOption.name
     }
 
+    var downloadedOptions: [ModelOption] { ModelOption.all.filter(isDownloaded) }
+
+    /// 可通过局域网 API 提供服务的模型 ID（供复制粘贴到其他客户端）。
+    var serviceModelIDs: [String] {
+        var ids = downloadedOptions.map(\.id)
+        if let importedModelName, activeModelURL != nil { ids.append(importedModelName) }
+        if ids.isEmpty, activeModelURL != nil { ids.append(selectedOption.id) }
+        return ids
+    }
+
+    func option(forServiceModelID id: String) -> ModelOption? {
+        let key = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return downloadedOptions.first {
+            $0.id.lowercased() == key || $0.name.lowercased() == key || $0.modelFile.fileName.lowercased() == key
+        }
+    }
+
+    func urls(for option: ModelOption) -> (model: URL, mmproj: URL?) {
+        (localURL(for: option.modelFile), option.mmprojFile.map { localURL(for: $0) })
+    }
+
     var totalDownloadedBytes: Int64 {
         ModelOption.all.reduce(0) { $0 + downloadedBytes(for: $1) }
     }

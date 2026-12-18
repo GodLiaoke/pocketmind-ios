@@ -96,6 +96,9 @@ private struct RemoteProfileEditor: View {
     @State private var apiKey: String
     @State private var testMessage: String?
     @State private var isTesting = false
+    @State private var availableModels: [String] = []
+    @State private var modelSearch = ""
+    @State private var isFetchingModels = false
 
     init(viewModel: ChatViewModel, profile: RemoteProfile) {
         self.viewModel = viewModel
@@ -116,6 +119,57 @@ private struct RemoteProfileEditor: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     SecureField("API Key（本地服务可留空）", text: $apiKey)
+                }
+
+
+                Section("快速填入本地连接") {
+                    Button("口袋AI 本机服务 127.0.0.1:8080") {
+                        profile.baseURL = "http://127.0.0.1:8080/v1"
+                        if profile.model.isEmpty { profile.model = "local" }
+                    }
+                    Button("Ollama 本机 127.0.0.1:11434") {
+                        profile.baseURL = "http://127.0.0.1:11434/v1"
+                    }
+                    Text("只填主机:端口也会自动补 /v1；填完整 /chat/completions 地址会自动修正。连接本机口袋AI时，先到设置页开启局域网端口。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+
+                Section("远程模型选择") {
+                    Button {
+                        isFetchingModels = true
+                        testMessage = nil
+                        Task {
+                            do {
+                                availableModels = try await viewModel.fetchRemoteModels(profile, apiKey: apiKey)
+                                testMessage = availableModels.isEmpty ? "连接成功，但服务未返回模型列表，可手动填写模型名。" : "已获取 \(availableModels.count) 个模型，点选即可。"
+                                if !availableModels.contains(profile.model), let first = availableModels.first {
+                                    profile.model = first
+                                }
+                            } catch {
+                                testMessage = "获取模型失败：\(error.localizedDescription)"
+                            }
+                            isFetchingModels = false
+                        }
+                    } label: {
+                        if isFetchingModels { HStack { ProgressView(); Text("正在获取模型…") } }
+                        else { Label("从服务获取模型列表", systemImage: "list.bullet.rectangle") }
+                    }
+                    .disabled(isFetchingModels)
+                    if !availableModels.isEmpty {
+                        TextField("搜索模型", text: $modelSearch)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        ForEach(availableModels.filter { modelSearch.isEmpty || $0.localizedCaseInsensitiveContains(modelSearch) }, id: \.self) { model in
+                            Button {
+                                profile.model = model
+                            } label: {
+                                HStack {
+                                    Text(model).font(.footnote.monospaced()).foregroundStyle(.primary).textSelection(.enabled)
+                                    Spacer()
+                                    if profile.model == model { Image(systemName: "checkmark.circle.fill").foregroundStyle(TW.sky600) }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 Section {
@@ -213,16 +267,125 @@ struct SettingsView: View {
                             Button("复制") { UIPasteboard.general.string = endpoint }
                         }
                     }
-                    HStack {
-                        TextField("API Key（可留空）", text: $localAPIServer.apiKey)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        Button("生成") { localAPIServer.regenerateAPIKey() }
-                    }
                     LabeledContent("已处理请求", value: "\(localAPIServer.requestCount)")
+                    LabeledContent("累计 token（估算）", value: "\(localAPIServer.totalPromptTokens + localAPIServer.totalCompletionTokens)（输入 \(localAPIServer.totalPromptTokens) / 输出 \(localAPIServer.totalCompletionTokens)）")
                     if let error = localAPIServer.lastError {
                         Text(error).font(.footnote).foregroundStyle(.red)
                     }
                     Text("OpenAI 兼容：GET /v1/models，POST /v1/chat/completions，支持 stream 流式与图片 image_url。其他设备把 Base URL 填上面的局域网地址即可；本机可用 127.0.0.1。服务开启时保持 App 前台，屏幕不会自动熄灭。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+
+                Section("已下载、可提供服务的模型") {
+                    if viewModel.modelManager.serviceModelIDs.isEmpty {
+                        Text("暂无已下载模型。先到「模型」页下载，下载完成后会自动出现在这里。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    ForEach(viewModel.modelManager.serviceModelIDs, id: \.self) { modelID in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(modelID).font(.footnote.monospaced()).textSelection(.enabled)
+                                if let option = viewModel.modelManager.option(forServiceModelID: modelID) {
+                                    Text("\(option.name) · \(option.approximateSize)\(option.vision ? " · 多模态" : "")")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Button("复制") { UIPasteboard.general.string = modelID }
+                        }
+                    }
+                    if !viewModel.modelManager.serviceModelIDs.isEmpty {
+                        Button("复制全部模型 ID") {
+                            UIPasteboard.general.string = viewModel.modelManager.serviceModelIDs.joined(separator: "\n")
+                        }
+                    }
+                    Text("其他客户端的 model 填上面的 ID 即可，服务会自动切换到对应已下载模型。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+
+                Section("API Key 与 token 额度") {
+                    if localAPIServer.apiKeys.isEmpty {
+                        Text("当前未设置 Key，局域网内任何设备都可调用。建议新增 Key 并设置额度。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    ForEach(localAPIServer.apiKeys) { entry in
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                TextField("名称", text: Binding(
+                                    get: { entry.name },
+                                    set: { var copy = entry; copy.name = $0; localAPIServer.updateAPIKey(copy) }
+                                ))
+                                Toggle("", isOn: Binding(
+                                    get: { entry.isEnabled },
+                                    set: { var copy = entry; copy.isEnabled = $0; localAPIServer.updateAPIKey(copy) }
+                                )).labelsHidden()
+                            }
+                            HStack {
+                                Text(entry.key).font(.caption2.monospaced()).lineLimit(1).textSelection(.enabled)
+                                Spacer()
+                                Button("复制") { UIPasteboard.general.string = entry.key }
+                                Button("换新") { localAPIServer.regenerateAPIKey(for: entry) }
+                            }
+                            Stepper("额度 \(entry.quotaTokens == 0 ? "不限" : "\(entry.quotaTokens) tokens")", value: Binding(
+                                get: { entry.quotaTokens },
+                                set: { var copy = entry; copy.quotaTokens = max(0, $0); localAPIServer.updateAPIKey(copy) }
+                            ), in: 0...10_000_000, step: 10_000)
+                            HStack {
+                                Text("已用 \(entry.usedTokens) tokens\(entry.remainingTokens.map { " · 剩余 \($0)" } ?? "")")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Spacer()
+                                Button("清零用量") { var copy = entry; copy.usedTokens = 0; localAPIServer.updateAPIKey(copy) }
+                                Button("删除", role: .destructive) { localAPIServer.deleteAPIKey(entry) }
+                            }
+                        }
+                    }
+                    Button { localAPIServer.addAPIKey() } label: {
+                        Label("新增 API Key", systemImage: "key.fill")
+                    }
+                    Text("额度单位是 token，按输入+输出估算扣除；0 表示不限额。额度不足时接口返回 429。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+
+                Section("API 请求日志") {
+                    if localAPIServer.logs.isEmpty {
+                        Text("暂无请求。开启端口并从其他设备调用后，这里会显示时间、接口、状态、模型、Key、token 与耗时。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    ForEach(localAPIServer.logs.prefix(50)) { log in
+                        Text(log.summary).font(.caption.monospaced()).textSelection(.enabled)
+                    }
+                    if !localAPIServer.logs.isEmpty {
+                        HStack {
+                            Button("复制全部日志") {
+                                UIPasteboard.general.string = localAPIServer.logs.map(\.summary).joined(separator: "\n")
+                            }
+                            Spacer()
+                            Button("清空日志", role: .destructive) { localAPIServer.clearLogs() }
+                        }
+                    }
+                }
+
+
+                Section("模型人设") {
+                    ForEach(ModelPersona.all) { persona in
+                        Button { viewModel.applyPersona(persona) } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: persona.icon)
+                                    .foregroundStyle(TW.sky600)
+                                    .frame(width: 34, height: 34)
+                                    .background(TW.sky50, in: Circle())
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("\(persona.name) · \(persona.category)").foregroundStyle(.primary)
+                                    Text(persona.detail).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if viewModel.selectedPersonaID == persona.id {
+                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(TW.sky600)
+                                }
+                            }
+                        }
+                    }
+                    Text("工程类人设会要求模型按 ```语言 filename=路径 格式输出代码，聊天里的代码块可直接复制或保存为文件。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
 
