@@ -28,7 +28,7 @@ usage: "{\"name\":\"device_info\",\"arguments\":{}}")
 ]
 
 static func isEnabled(_ id: String) -> Bool {
-UserDefaults.standard.object(forKey: "tool.\(id)") as? Bool?? true
+UserDefaults.standard.object(forKey: "tool.\(id)") as? Bool ?? true
 }
 static func setEnabled(_ id: String, _ enabled: Bool) {
 UserDefaults.standard.set(enabled, forKey: "tool.\(id)")
@@ -36,21 +36,12 @@ UserDefaults.standard.set(enabled, forKey: "tool.\(id)")
 static var enabledTools: [AgentTool] { all.filter { isEnabled($0.id)}}
 
 static var promptDescription: String {
-guard!enabledTools.isEmpty else { return ""}
-let list = enabledTools.map { "- \($0.id)（\($0.name)）：\($0.detail)。调用格式 \($0.usage)"}.joined(separator: "\n")
-return """
+        guard !enabledTools.isEmpty else { return "" }
+        let list = enabledTools.map { "- \($0.id)（\($0.name)）：\($0.detail)。调用格式 \($0.usage)" }.joined(separator: "\n")
+        return "\n\n【可用工具】需要时输出一个 tool 代码块发起调用，格式：\n```tool\n{\"name\":\"工具名\",\"arguments\":{...}}\n```\n可用工具：\n" + list + "\n规则：一次只调用一个工具；调用后等待工具结果再继续；不需要工具时直接回答，不要输出 tool 代码块。"
+    }
 
-需要时输出一个 tool 代码块发起调用，格式：
-```tool
-{"name":"工具名","arguments":{...}}
-```
-可用工具：
-\(list)
-规则：一次只调用一个工具；调用后等待工具结果再继续；不需要工具时直接回答，不要输出 tool 代码块。
-"""
-}
-
-struct ToolCall {
+    struct ToolCall {
 let name: String
 let arguments: [String: Any]
 }
@@ -63,28 +54,28 @@ let jsonText = String(rest[..<end.lowerBound]).trimmingCharacters(in:.whitespace
 guard let data = jsonText.data(using:.utf8),
 let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
 let name = object["name"] as? String else { return nil}
-return ToolCall(name: name, arguments: object["arguments"] as? [String: Any]?? [:])
+return ToolCall(name: name, arguments: object["arguments"] as? [String: Any] ?? [:])
 }
 
 static func execute(_ call: ToolCall) async -> String {
 guard isEnabled(call.name) else { return "工具 \(call.name) 未授权，已跳过。"}
 switch call.name {
 case "web_search":
-let query = call.arguments["query"] as? String?? ""
-guard!query.isEmpty else { return "搜索词为空。"}
+let query = call.arguments["query"] as? String ?? ""
+guard !query.isEmpty else { return "搜索词为空。"}
 let results = await WebSearch.search(query)
 if results.isEmpty { return "没有搜到相关结果。"}
 return results.enumerated().map { "[\($0.offset + 1)] \($0.element.title)\n\($0.element.snippet)\n来源：\($0.element.url)"}.joined(separator: "\n\n")
 case "calculator":
-let expression = (call.arguments["expression"] as? String?? "")
+let expression = (call.arguments["expression"] as? String ?? "")
 .replacingOccurrences(of: "×", with: "*")
 .replacingOccurrences(of: "÷", with: "/")
-guard!expression.isEmpty,
+guard !expression.isEmpty,
 expression.allSatisfy({ "0123456789.+-*/()% ".contains($0)}) else {
 return "表达式不合法。"
 }
 let result = NSExpression(format: expression).expressionValue(with: nil, context: nil)
-return "\(expression) = \(result?? "无法计算")"
+return "\(expression) = \(result ?? "无法计算")"
 case "datetime":
 let formatter = DateFormatter()
 formatter.locale = Locale(identifier: "zh_CN")
