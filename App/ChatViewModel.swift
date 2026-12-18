@@ -18,6 +18,7 @@ final class ChatViewModel: ObservableObject {
     @Published var input: String = ""
     @Published var pendingAttachment: PendingAttachment?
     @Published var isGenerating = false
+    private var engineBusy = false // 仅本地引擎真正生成时为 true，与界面 isGenerating 分开，避免远程调用本机服务时自判忙碌
     @Published var isLoadingModel = false
     @Published var errorMessage: String?
     @Published var remoteProfiles: [RemoteProfile] = []
@@ -361,6 +362,9 @@ final class ChatViewModel: ObservableObject {
     }
 
     private func generateLocal(sessionID: UUID, assistantID: UUID) async throws {
+        guard !engineBusy else { throw LocalAPIError.busy }
+        engineBusy = true
+        defer { engineBusy = false }
         guard let modelURL = modelManager.activeModelURL else {
             throw NSError(domain: "PocketMind", code: 2, userInfo: [NSLocalizedDescriptionKey: "本地模型尚未下载。"])
         }
@@ -530,7 +534,7 @@ final class ChatViewModel: ObservableObject {
         _ request: LocalAPIChatRequest,
         onChunk: @escaping @Sendable (String) -> Void
     ) async throws -> String {
-        guard !isGenerating else { throw LocalAPIError.busy }
+        guard !engineBusy else { throw LocalAPIError.busy }
         // 请求里的 model 可填已下载模型 ID/名称/文件名，自动切换到该模型提供服务。
         let requestedOption = modelManager.option(forServiceModelID: request.model)
         let modelURL: URL
@@ -549,8 +553,8 @@ final class ChatViewModel: ObservableObject {
         } else {
             throw LocalAPIError.badRequest("模型 \(request.model) 未下载。可提供服务的模型：\(modelManager.serviceModelIDs.joined(separator: "、"))")
         }
-        isGenerating = true
-        defer { isGenerating = false }
+        engineBusy = true
+        defer { engineBusy = false }
         let engine = try await prepareEngine(modelURL: modelURL, mmprojURL: mmprojURL)
         var imagePaths: [String] = []
         var temporaryImages: [URL] = []

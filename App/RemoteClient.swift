@@ -11,6 +11,7 @@ enum RemoteClientError: LocalizedError {
     case http(Int, String)
     case invalidResponse
     case cannotParse(String)
+    case serverMessage(String)
 
     var errorDescription: String? {
         switch self {
@@ -20,6 +21,8 @@ enum RemoteClientError: LocalizedError {
             return "远程服务返回 \(code)：\(body.prefix(300))"
         case .invalidResponse:
             return "远程服务返回了无法识别的数据。"
+        case .serverMessage(let message):
+            return message
         case .cannotParse(let url):
             return "无法解析远程服务响应（cannot parse response）。常见原因：Base URL 的 http/https 写反了、端口不对，或该地址不是 OpenAI 兼容接口。请检查：\(url)"
         }
@@ -169,7 +172,7 @@ struct RemoteClient {
                 guard let data = payload.data(using: .utf8),
                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
                 if let error = json["error"] as? [String: Any], let message = error["message"] as? String {
-                    throw RemoteClientError.http(200, message)
+                    throw RemoteClientError.serverMessage(message)
                 }
                 var content: String?
                 if let choices = json["choices"] as? [[String: Any]], let first = choices.first {
@@ -186,7 +189,7 @@ struct RemoteClient {
             throw RemoteClientError.cannotParse(normalizedBaseURL)
         }
         if fullText.isEmpty {
-            throw RemoteClientError.http(200, "远程服务没有返回可识别的回复。原始响应预览：\(rawPreview.prefix(300))")
+            throw RemoteClientError.serverMessage("远程服务没有返回可识别的回复。原始响应预览：\(rawPreview.prefix(300))")
         }
         return fullText
     }
