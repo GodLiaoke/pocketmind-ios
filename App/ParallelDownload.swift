@@ -70,13 +70,53 @@ enum ParallelDownloader {
         throw lastError
     }
 
+    /// 先用 Range: bytes=0-0 探测服务器上的真实文件大小。
+    /// 目录里标注的大小可能不准（估算值），分片边界必须按真实大小切，
+    /// 否则标小了会截断文件、标大了末尾分片会越界报错。
+    /// 返回 (真实大小, 是否支持 Range)；探测失败时返回 nil，退回目录标注大小。
+    private static func probe(url: URL) async -> (size: Int64, supportsRange: Bool)? {
+        var request = URLRequest(url: url)
+        request.httpMethod = "HEAD" // 只拿响应头，避免源忽略 Range 时把整个文件下进内存
+        request.timeoutInterval = 30
+        request.setValue("PocketMind/2.6 iOS", forHTTPHeaderField: "User-Agent")
+        request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        guard let (_, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse else { return nil }
+        if http.statusCode == 206,
+           let contentRange = http.value(forHTTPHeaderField: "Content-Range"),
+           let totalText = contentRange.split(separator: "/").last,
+           let total = Int64(totalText), total > 0 {
+            return (total, true)
+        }
+        if http.statusCode == 200, http.expectedContentLength > 0 {
+            return (http.expectedContentLength, false)
+        }
+        return nil
+    }
+
     private static func downloadFrom(
         url: URL,
         destination: URL,
-        totalSize: Int64,
+        totalSize catalogSize: Int64,
         onProgress: @escaping @Sendable (Int64) -> Void
     ) async throws {
-        let chunks = totalSize > 256 * 1024 * 1024 ? threadCount : (totalSize > 32 * 1024 * 1024 ? 8 : 1)
+        // 按服务器真实大小分片；与目录标注不一致时旧分片边界作废，清掉重下。
+        var totalSize = catalogSize
+        var supportsRange = true
+        if let probed = await probe(url: url) {
+            if probed.size != catalogSize {
+                removeParts(destination: destination)
+            }
+            totalSize = probed.size
+            supportsRange = probed.supportsRange
+            if !supportsRange {
+                removeParts(destination: destination) // 单连接整文件下，旧分片不能续
+            }
+        }
+        // 源不支持 Range 时退回单连接整文件下载（不能断点续传，但能下完）。
+        let chunks = !supportsRange ? 1
+            : totalSize > 256 * 1024 * 1024 ? threadCount
+            : (totalSize > 32 * 1024 * 1024 ? 8 : 1)
         let chunkSize = (totalSize + Int64(chunks) - 1) / Int64(chunks)
         var initial: [Int64] = []
         for i in 0..<chunks {
@@ -111,6 +151,19 @@ enum ParallelDownloader {
                 }
             }
             try await group.waitForAll()
+        }
+
+        // 合并前校验每个分片字节数，短了就当这个源失败、切备用源，
+        // 不能把截断的文件当完整模型交付。
+        for i in 0..<chunks {
+            let expected = min(chunkSize, totalSize - Int64(i) * chunkSize)
+            let actual = Int64((try? partURL(destination: destination, index: i)
+                .resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            if actual != expected {
+                throw NSError(domain: "PocketMind", code: -3, userInfo: [
+                    NSLocalizedDescriptionKey: "下载不完整（分片 \(i + 1)/\(chunks) 应为 \(expected) 字节，实际 \(actual)），已切换备用源"
+                ])
+            }
         }
 
         // 合并分片
